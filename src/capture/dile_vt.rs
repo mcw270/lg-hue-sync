@@ -23,8 +23,7 @@ pub struct MockCapture {
 impl MockCapture {
     pub fn new(width: u32, height: u32) -> Self {
         let size = (width * height * 4) as usize;
-        let is_tv_hardware = std::path::Path::new("/usr/lib/libvtcapture.so.1").exists()
-            || std::path::Path::new("/usr/lib/libdile_vt.so.0").exists();
+        let is_tv_hardware = super::has_tv_capture();
         Self {
             width,
             height,

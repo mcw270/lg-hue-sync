@@ -160,6 +160,11 @@ impl RetryState {
         Instant::now() >= self.next_attempt
     }
 
+    /// About 15 seconds of consecutive failures.
+    pub fn exhausted(&self) -> bool {
+        self.failures >= 6
+    }
+
     pub fn success(&mut self) {
         self.failures = 0;
         self.next_attempt = Instant::now();
@@ -173,8 +178,92 @@ impl RetryState {
     }
 }
 
+/// Paces unattended recovery after capture has given up, so a persistent fault is probed
+/// occasionally instead of restarting the light session over and over.
+#[derive(Default)]
+pub struct FaultRetry {
+    attempts: u32,
+    next_attempt: Option<Instant>,
+    healthy_since: Option<Instant>,
+}
+
+impl FaultRetry {
+    const FIRST_DELAY: Duration = Duration::from_secs(5);
+    const MAX_DELAY: Duration = Duration::from_secs(60);
+    const HEALTHY_AFTER: Duration = Duration::from_secs(30);
+
+    pub fn faulted(&mut self) {
+        self.next_attempt = None;
+        self.healthy_since = None;
+    }
+
+    /// Only a sustained picture earns quick retries again.
+    pub fn frame_received(&mut self, now: Instant) {
+        let since = *self.healthy_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= Self::HEALTHY_AFTER {
+            self.attempts = 0;
+        }
+    }
+
+    /// `allowed` is false in standby, on unsupported sources and after a manual stop.
+    pub fn due(&mut self, allowed: bool, now: Instant) -> bool {
+        if !allowed {
+            *self = Self::default();
+            return false;
+        }
+        let delay = (Self::FIRST_DELAY * (1 << self.attempts.min(4))).min(Self::MAX_DELAY);
+        let next = *self.next_attempt.get_or_insert(now + delay);
+        if now < next {
+            return false;
+        }
+        self.attempts = self.attempts.saturating_add(1);
+        self.next_attempt = None;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_faults_are_retried_with_growing_delays_until_a_picture_lasts() {
+        use super::FaultRetry;
+        let start = tokio::time::Instant::now();
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        let mut retry = FaultRetry::default();
+        retry.faulted();
+        let tries = |retry: &mut FaultRetry, from: u64, to: u64| -> Vec<u64> {
+            (from..=to)
+                .filter(|second| retry.due(true, at(*second)))
+                .map(|second| second - from)
+                .collect()
+        };
+        assert_eq!(tries(&mut retry, 0, 200), [5, 16, 37, 78, 139, 200]);
+
+        // A brief picture must not restart the quick retries.
+        retry.frame_received(at(300));
+        retry.frame_received(at(310));
+        retry.faulted();
+        assert_eq!(tries(&mut retry, 320, 390), [60]);
+
+        for second in 400..=430 {
+            retry.frame_received(at(second));
+        }
+        retry.faulted();
+        assert_eq!(tries(&mut retry, 440, 450), [5]);
+    }
+
+    #[test]
+    fn capture_faults_are_not_retried_in_standby_or_after_a_manual_stop() {
+        use super::FaultRetry;
+        let start = tokio::time::Instant::now();
+        let at = |seconds: u64| start + std::time::Duration::from_secs(seconds);
+        let mut retry = FaultRetry::default();
+        retry.faulted();
+        assert!((0..600).all(|second| !retry.due(false, at(second))));
+        assert!(!retry.due(true, at(600)));
+        assert!(retry.due(true, at(605)));
+    }
+
     #[test]
     fn display_pause_resumes_without_overriding_manual_stop() {
         let mut policy = CaptureSourcePolicy::new(Some(true), true);
@@ -339,7 +428,9 @@ mod tests {
             retry.failure();
         }
         assert_eq!(retry.failure(), Duration::from_secs(16));
+        assert!(retry.exhausted());
         retry.success();
+        assert!(!retry.exhausted());
         assert!(retry.ready());
         assert_eq!(retry.failure(), Duration::from_millis(500));
     }

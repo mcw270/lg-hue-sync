@@ -35,7 +35,7 @@ use hue::{
     reconnect::HueReconnect, sync_entertainment_areas, HueDtlsClient, HueStreamPacketBuilder,
 };
 use nanoleaf::{NanoleafPerimeterSampler, NanoleafUdpStreamer};
-use runtime::{CaptureSourcePolicy, PendingCommands, PipelineState, RetryState};
+use runtime::{CaptureSourcePolicy, FaultRetry, PendingCommands, PipelineState, RetryState};
 use setup::{run_pair, run_pair_nanoleaf, run_sync_hue};
 use web::{start_web_server, CalibrationPattern, LiveSettings, SharedState, SyncState};
 
@@ -784,6 +784,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
     let mut signal_hold = tv_events::SignalTransitionHold::default();
     let mut capture_recovery = CaptureRecovery::default();
     let mut capture_faulted = false;
+    let mut fault_retry = FaultRetry::default();
     let mut hue_retry = RetryState::new();
     let mut nanoleaf_retry = RetryState::new();
     let mut nanoleaf_only_frame_count = 0u64;
@@ -957,15 +958,31 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
 
                 let mut requested_running = pending_commands.desired_running.take();
-                if capture_faulted {
-                    if requested_running != Some(true) && !source_policy.auto_resume() {
+                let mut fault_cleared = false;
+                if capture_faulted
+                    && requested_running != Some(true)
+                    && !source_policy.auto_resume()
+                {
+                    let allowed = requested_running != Some(false)
+                        && !source_policy.manually_stopped()
+                        && !source_policy.blocked()
+                        && !(auto_tv_power && observation.power.active == Some(false));
+                    if !fault_retry.due(allowed, tokio::time::Instant::now()) {
                         continue;
                     }
-                    // A manual Start retries a fault; TV/app auto-resume must not loop on it.
-                    pending_commands.restart = true;
+                    // Prove the picture is back before taking the lights from their scene.
+                    let mut probe = create_capture(config.capture_width, config.capture_height);
+                    fault_cleared = probe.is_real_hardware()
+                        && capture::delivers_frames(probe.as_mut(), &shutdown).await;
+                    release_capture(&mut probe);
+                    if !fault_cleared {
+                        info!("Capture is still unavailable; trying again later.");
+                        continue;
+                    }
+                    info!("Capture is available again; resuming sync.");
                 }
                 let mut start_requested =
-                    requested_running == Some(true) || source_policy.auto_resume();
+                    requested_running == Some(true) || source_policy.auto_resume() || fault_cleared;
                 if auto_tv_power {
                     if let Some(active) = observation.power.active {
                         if requested_running.is_none()
@@ -1018,6 +1035,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                         && requested_running != Some(true))
                 {
                     source_policy.resumed();
+                    // A faulted capture is only recreated through the restart path below.
+                    pending_commands.restart |= capture_faulted;
                     hue_status.request(None);
                     info!(
                         "Sync resume requested! Reactivating Hue & Nanoleaf streaming sessions..."
@@ -1533,6 +1552,14 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                         Some(format!("Hardware capture unavailable: {error:#}")),
                     );
                     warn!("Hardware capture unavailable ({error:#}); retrying in {delay:?}");
+                    if capture::has_tv_capture() && capture_retry.exhausted() {
+                        warn!("Capture has not started; releasing the lights while retrying.");
+                        capture_faulted = true;
+                        fault_retry.faulted();
+                        shared_state.set_sync_state(SyncState::Faulted, Some(format!("{error:#}")));
+                        pending_commands.desired_running = Some(false);
+                        continue 'sync_loop;
+                    }
                 }
             }
         }
@@ -1548,6 +1575,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                     shared_state.preview.publish(&frame);
                     shared_state.stream_frames.publish(&frame);
                     capture_recovery.frame_received(std::time::Instant::now());
+                    fault_retry.frame_received(tokio::time::Instant::now());
                     shared_state.set_sync_state(SyncState::Running, None);
                 }
                 let holding_transition = signal_hold.pending()
@@ -1832,7 +1860,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                         continue 'sync_loop;
                     }
                     RecoveryAction::Pause => {
-                        error!("Capture paused ({e:#}); invalid frame or recovery limit reached. Use Start or Restart to retry.");
+                        error!("Capture paused ({e:#}); invalid frame or recovery limit reached. Retrying in the background.");
                         capture = Box::new(MockCapture::new(
                             config.capture_width,
                             config.capture_height,
@@ -1841,6 +1869,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             .capture_hardware
                             .store(false, Ordering::Relaxed);
                         capture_faulted = true;
+                        fault_retry.faulted();
                         shared_state.set_sync_state(SyncState::Faulted, Some(e.to_string()));
                         pending_commands.desired_running = Some(false);
                         continue 'sync_loop;
@@ -1916,7 +1945,11 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 shared_state
                     .capture_hardware
                     .store(capture.is_real_hardware(), Ordering::Relaxed);
-                capture_retry.failure();
+                if capture.is_real_hardware() {
+                    capture_retry.success();
+                } else {
+                    capture_retry.failure();
+                }
             }
         }
 

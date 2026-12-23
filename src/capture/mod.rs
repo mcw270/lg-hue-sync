@@ -100,6 +100,38 @@ pub trait ScreenCapture {
 pub use dile_vt::{detect_source_fps, DileVtCapture, MockCapture};
 pub use vtcapture::VtCapture;
 
+/// Whether this device has a TV capture library, as opposed to a development machine.
+pub fn has_tv_capture() -> bool {
+    ["/usr/lib/libvtcapture.so.1", "/usr/lib/libdile_vt.so.0"]
+        .iter()
+        .any(|library| std::path::Path::new(library).exists())
+}
+
+/// Checks for a steady picture, since the driver can initialise and still deliver no frames.
+pub async fn delivers_frames(
+    capture: &mut dyn ScreenCapture,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> bool {
+    const ATTEMPTS: u32 = 30;
+    const GOOD_FRAMES: u32 = 5;
+    const INTERVAL: Duration = Duration::from_millis(50);
+    let mut good = 0;
+    for _ in 0..ATTEMPTS {
+        if !crate::runtime::wait_for_capture_retry(INTERVAL, shutdown).await {
+            return false;
+        }
+        good = if capture.acquire_frame().is_ok() {
+            good + 1
+        } else {
+            0
+        };
+        if good == GOOD_FRAMES {
+            return true;
+        }
+    }
+    false
+}
+
 /// Drop the native owner before allowing another capture client to acquire the scaler.
 pub fn release_capture(capture: &mut Box<dyn ScreenCapture>) {
     let (width, height) = capture.resolution();
@@ -305,5 +337,47 @@ mod tests {
         assert_eq!(frame.width, 160);
         assert_eq!(frame.height, 90);
         assert_eq!(frame.data.len(), 160 * 90 * 4);
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// Replays scripted frame results, then keeps failing.
+    struct Scripted(VecDeque<bool>);
+
+    impl ScreenCapture for Scripted {
+        fn acquire_frame(&mut self) -> std::result::Result<CapturedFrame<'_>, CaptureError> {
+            if self.0.pop_front().unwrap_or(false) {
+                return Ok(CapturedFrame {
+                    data: &[],
+                    width: 0,
+                    height: 0,
+                    is_bgra: false,
+                });
+            }
+            Err(CaptureError::Unavailable(NativeCaptureError {
+                backend: "test",
+                operation: "frame",
+                code: 13,
+            }))
+        }
+        fn resolution(&self) -> (u32, u32) {
+            (0, 0)
+        }
+    }
+
+    async fn probe(frames: &[bool]) -> bool {
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        delivers_frames(&mut Scripted(frames.iter().copied().collect()), &shutdown).await
+    }
+
+    #[tokio::test]
+    async fn only_a_steady_picture_counts_as_recovered() {
+        assert!(probe(&[false, false, true, true, true, true, true]).await);
+        assert!(!probe(&[true, true, true, true, false, true]).await);
+        assert!(!probe(&[]).await);
     }
 }

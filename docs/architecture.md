@@ -28,8 +28,10 @@ does not change accepted intent.
 
 Pause and shutdown drop the capture owner through its existing RAII teardown before
 reporting `paused`. Hardware release still requires on-TV verification. Resume creates a fresh capture instance; a restart
-while intentionally paused retains that pause and does not acquire hardware. An explicit
-Start or Restart retries a capture fault. Standby startup does not initialize capture.
+while intentionally paused retains that pause and does not acquire hardware. A capture fault releases the Hue session, then capture is probed after 5 seconds and at
+growing intervals up to 60 seconds; sync resumes only once the probe receives steady
+frames. Stop, standby and unsupported sources suspend probing. An explicit Start or
+Restart retries a capture fault immediately. Standby startup does not initialize capture.
 
 `src/tv_events.rs` maintains foreground, power and video-output subscriptions through
 the bounded Luna transport. Latest-value watch channels deduplicate unchanged replies;

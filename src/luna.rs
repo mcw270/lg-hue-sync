@@ -10,6 +10,25 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_REPLY: u64 = 64 * 1024;
 
+/// The vendor capture library opens /dev/video* without close-on-exec. A helper that inherits
+/// it keeps the scaler busy after we release it, so every later vtCapture_init fails with 11.
+fn helper(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(unix)]
+    unsafe {
+        // Runs between fork and exec: only async-signal-safe calls are allowed here.
+        command.pre_exec(|| {
+            let limit = libc::sysconf(libc::_SC_OPEN_MAX).clamp(256, 65_536) as libc::c_int;
+            for fd in 3..limit {
+                // Marking rather than closing keeps the runtime's exec-error pipe working.
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
 pub async fn query(uri: &str, payload: &str) -> Result<Value> {
     query_program(
         Path::new("/usr/bin/luna-send"),
@@ -48,7 +67,7 @@ async fn subscribe_program(
     if shutdown.is_cancelled() {
         return Ok(());
     }
-    let mut child = Command::new(program)
+    let mut child = helper(program)
         .kill_on_drop(true)
         .args(["-i", uri, payload])
         // Keep stdin open as for one-shot queries; omit -f for one JSON reply per line.
@@ -128,7 +147,7 @@ async fn query_program(
     payload: &str,
     deadline: Duration,
 ) -> Result<Value> {
-    let mut child = Command::new(program)
+    let mut child = helper(program)
         .kill_on_drop(true)
         .args(["-n", "1", "-f", "-w", "1000", uri, payload])
         // This firmware exits at stdin EOF before its asynchronous reply arrives.
@@ -266,6 +285,25 @@ exec sleep 30
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn helpers_do_not_keep_the_capture_device_open() {
+        use std::os::fd::AsRawFd;
+        // The TV's capture library opens its device without close-on-exec.
+        let device = fs::File::open("/dev/null").unwrap();
+        let fd = device.as_raw_fd();
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+        let output = helper(Path::new("/bin/sh"))
+            .args([
+                "-c",
+                &format!("[ -e /dev/fd/{fd} ] && echo inherited; echo done"),
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, 0);
     }
 
     #[tokio::test]
