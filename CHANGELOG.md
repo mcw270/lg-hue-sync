@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A gradient strip placed below the screen now shares the bottom edge evenly, matching strips wider than the TV.
 - Add **Dark scene glow**, a faint steady light in the colour of nearby highlights that stops single lights switching off and on in dark scenes.
 - Ignore subtitles and menu text when sampling screen edges.
 - Add **Fast changes**, which speeds up large picture changes while small ones keep the calmer Response setting.

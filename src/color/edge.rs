@@ -79,11 +79,12 @@ impl EdgeRegion {
 /// Give every TV-attached gradient channel its share of the picture's perimeter.
 /// Other lights keep the geometry they already have.
 pub(crate) fn assign_edge_regions(zones: &mut [LightZone], width: f32) {
-    let attached: Vec<(usize, [f32; 3])> = zones
+    let (below, attached): (Vec<_>, Vec<_>) = zones
         .iter()
         .enumerate()
         .filter_map(|(index, zone)| Some((index, attached_position(zone)?)))
-        .collect();
+        .partition(|(index, _)| is_strip_below_screen(&zones[*index]));
+    assign_bottom_edge(zones, below, width);
     let extent = |axis: usize| {
         attached
             .iter()
@@ -108,6 +109,30 @@ pub(crate) fn assign_edge_regions(zones: &mut [LightZone], width: f32) {
             width,
         );
         zones[index].set_edge_regions(regions);
+    }
+}
+
+/// A straight strip under the TV usually overhangs both sides, so its outer channels light
+/// more wall than their Hue position suggests. Share the bottom edge evenly between them.
+fn assign_bottom_edge(zones: &mut [LightZone], mut strip: Vec<(usize, [f32; 3])>, width: f32) {
+    strip.sort_by(|(_, a), (_, b)| b[0].total_cmp(&a[0]));
+    let share = 1.0 / strip.len().max(1) as f32;
+    for (order, (index, _)) in strip.into_iter().enumerate() {
+        let from = order as f32 * share;
+        let region = EdgeRegion::new(ScreenEdge::Bottom, from, from + share, width);
+        zones[index].set_edge_regions(vec![region]);
+    }
+}
+
+/// Placed in the Hue app as a level line below the middle of the screen.
+fn is_strip_below_screen(zone: &LightZone) -> bool {
+    match zone.hue_positions.as_slice() {
+        [start, end] => {
+            start[2] < 0.0
+                && (start[2] - end[2]).abs() < SAME_POSITION
+                && (start[0] - end[0]).abs() > MIN_EDGE_DISTANCE
+        }
+        _ => false,
     }
 }
 
@@ -172,6 +197,7 @@ fn regions_between(start: f32, end: f32, width: f32) -> Vec<EdgeRegion> {
 
 #[cfg(test)]
 mod tests {
+    use super::ScreenEdge;
     use crate::color::zones::RgbColor;
     use crate::color::ZoneSampler;
     use crate::config::{apply_light_mapping, HueMapping, LightMapping, LightZone};
@@ -204,6 +230,42 @@ mod tests {
             gradient(6, "backlight", [0.4, 0.8, 0.4]),
             gradient(7, "backlight", [0.4, 0.8, 0.0]),
         ]
+    }
+
+    /// The same layout with the strip drawn as a line under the screen, as Hue reports it.
+    fn strip_below_layout() -> Vec<LightZone> {
+        let mut zones = screen_layout();
+        for zone in &mut zones[..3] {
+            zone.hue_positions = vec![[1.0, 1.0, -0.6], [-1.0, 1.0, -0.6]];
+        }
+        zones
+    }
+
+    #[test]
+    fn a_strip_below_the_screen_shares_the_bottom_edge_evenly() {
+        let mut zones = strip_below_layout();
+        apply_light_mapping(&mut zones, edge_mapping());
+        for (channel, left) in [(0, 2.0 / 3.0), (1, 1.0 / 3.0), (2, 0.0)] {
+            let [region] = zones[channel].edge_regions[..] else {
+                panic!("channel {channel}: {:?}", zones[channel].edge_regions);
+            };
+            assert_eq!(region.edge, ScreenEdge::Bottom);
+            assert!((region.x_min - left).abs() < 0.001, "{region:?}");
+            assert!(
+                (region.x_max - left - 1.0 / 3.0).abs() < 0.001,
+                "{region:?}"
+            );
+        }
+        for (channel, edge) in [(3, ScreenEdge::Left), (7, ScreenEdge::Right)] {
+            let [side] = zones[channel].edge_regions[..] else {
+                panic!("channel {channel}: {:?}", zones[channel].edge_regions);
+            };
+            assert_eq!(side.edge, edge);
+            assert!(
+                side.y_max > 0.999,
+                "the side reaches the lower corner: {side:?}"
+            );
+        }
     }
 
     fn edge_mapping() -> LightMapping {
