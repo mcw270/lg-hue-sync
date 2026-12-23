@@ -156,6 +156,10 @@ pub fn default_adaptive_response() -> f32 {
     crate::color::response::DEFAULT_ADAPTIVE_RESPONSE
 }
 
+pub fn default_dark_glow() -> f32 {
+    crate::color::near_black::DEFAULT_DARK_GLOW
+}
+
 pub fn default_edge_width() -> f32 {
     0.12
 }
@@ -335,6 +339,12 @@ pub struct Config {
     /// Speeds up large picture changes without speeding up small ones, 0 (off) to 1.
     #[serde(default = "default_adaptive_response")]
     pub adaptive_response: f32,
+    /// Faint neutral light kept on in dark regions, 0 (off) to 0.12.
+    #[serde(default = "default_dark_glow")]
+    pub dark_glow: f32,
+    /// Sample the picture behind subtitles and menu text; screen-edge mapping only.
+    #[serde(default = "default_true")]
+    pub ignore_text: bool,
     #[serde(default = "default_smoothing_factor")]
     pub smoothing_factor: f32,
     #[serde(default = "default_smoothing_factor")]
@@ -569,6 +579,8 @@ impl Config {
             noise_gate_threshold: 0.02,
             dark_tint_filter: default_dark_tint_filter(),
             adaptive_response: default_adaptive_response(),
+            dark_glow: default_dark_glow(),
+            ignore_text: true,
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,

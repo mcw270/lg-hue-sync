@@ -522,6 +522,10 @@ impl NanoleafPerimeterSampler {
         self.processor.set_adaptive_response(strength);
     }
 
+    pub fn set_dark_glow(&mut self, glow: f32) {
+        self.processor.set_dark_glow(glow);
+    }
+
     pub fn set_max_color_step(&mut self, step: u8) {
         self.processor.set_max_color_step(step);
     }

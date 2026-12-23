@@ -326,6 +326,13 @@
               onchange={(value) => model.patch({ edge_width: value })}
               onhelp={() => (mappingHelp = edgeWidthHelp)}
             />
+            <SettingToggle
+              title="Ignore subtitles and menu text"
+              description="Lights follow the picture behind white text. Large white panels still light up."
+              checked={settings.ignore_text}
+              disabled={model.busy}
+              onchange={(checked) => model.patch({ ignore_text: checked })}
+            />
           {/if}
           <p class="muted">{mappingHelp}</p>
           <Segmented

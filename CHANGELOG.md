@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add **Dark scene glow**, a faint steady light that stops single lights switching off and on in dark scenes.
+- Ignore subtitles and menu text when sampling screen edges.
 - Add **Fast changes**, which speeds up large picture changes while small ones keep the calmer Response setting.
 - Send Hue colours in finer steps than 8-bit so dim fades look smoother.
 - Add a **Dark tint filter** that removes the green cast captured video adds just above black, while keeping deliberate dark colours.

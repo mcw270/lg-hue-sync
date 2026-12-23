@@ -573,6 +573,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         sampler.set_max_color_step(config.max_color_step);
         sampler.set_dark_tint_filter(config.dark_tint_filter);
         sampler.set_adaptive_response(config.adaptive_response);
+        sampler.set_dark_glow(config.dark_glow);
+        sampler.set_ignore_text(config.ignore_text);
     }
 
     let mut hue_packet_builder = if hue_active {
@@ -619,6 +621,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         sampler.set_max_color_step(config.max_color_step);
         sampler.set_dark_tint_filter(config.dark_tint_filter);
         sampler.set_adaptive_response(config.adaptive_response);
+        sampler.set_dark_glow(config.dark_glow);
     }
 
     // 3. Initialize capture
@@ -685,6 +688,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         noise_gate_threshold: config.noise_gate_threshold,
         dark_tint_filter: config.dark_tint_filter,
         adaptive_response: config.adaptive_response,
+        dark_glow: config.dark_glow,
+        ignore_text: config.ignore_text,
         smoothing_factor: config.smoothing_factor,
         rise_smoothing_factor: config.rise_smoothing_factor,
         fall_smoothing_factor: config.fall_smoothing_factor,
@@ -1170,6 +1175,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 s.set_max_color_step(live_st.max_color_step);
                 s.set_dark_tint_filter(live_st.dark_tint_filter);
                 s.set_adaptive_response(live_st.adaptive_response);
+                s.set_dark_glow(live_st.dark_glow);
+                s.set_ignore_text(live_st.ignore_text);
             }
             if let Some(ref mut ns) = nanoleaf_sampler {
                 ns.set_temporal_response(
@@ -1190,6 +1197,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 ns.set_max_color_step(live_st.max_color_step);
                 ns.set_dark_tint_filter(live_st.dark_tint_filter);
                 ns.set_adaptive_response(live_st.adaptive_response);
+                ns.set_dark_glow(live_st.dark_glow);
                 ns.set_alignment(live_st.nanoleaf_alignment);
             }
             info!(
@@ -1222,6 +1230,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 save_cfg.noise_gate_threshold = live_st.noise_gate_threshold;
                 save_cfg.dark_tint_filter = live_st.dark_tint_filter;
                 save_cfg.adaptive_response = live_st.adaptive_response;
+                save_cfg.dark_glow = live_st.dark_glow;
+                save_cfg.ignore_text = live_st.ignore_text;
                 save_cfg.smoothing_factor = live_st.smoothing_factor;
                 save_cfg.rise_smoothing_factor = live_st.rise_smoothing_factor;
                 save_cfg.fall_smoothing_factor = live_st.fall_smoothing_factor;
@@ -1310,6 +1320,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                         sampler.set_max_color_step(live_st.max_color_step);
                         sampler.set_dark_tint_filter(live_st.dark_tint_filter);
                         sampler.set_adaptive_response(live_st.adaptive_response);
+                        sampler.set_dark_glow(live_st.dark_glow);
+                        sampler.set_ignore_text(live_st.ignore_text);
                     }
                     if configuration_changed {
                         hue_status.request(None);

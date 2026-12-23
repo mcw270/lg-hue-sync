@@ -7,6 +7,8 @@
 use super::zones::FloatColor;
 
 pub const DEFAULT_DARK_TINT_FILTER: f32 = 1.0;
+/// About 0.5% light output, the lowest level the Hue OmniGlow strip is rated for.
+pub const DEFAULT_DARK_GLOW: f32 = 0.06;
 
 /// Luminance over which the filter fades from full effect to none.
 const DARK_LUMINANCE: (f32, f32) = (0.06, 0.16);
@@ -23,6 +25,13 @@ pub(crate) fn neutralize(color: FloatColor, strength: f32) -> FloatColor {
     let weakness = 1.0 - smoothstep(WEAK_SPREAD, spread / strength);
     let grey = luminance * 255.0;
     color.lerp(FloatColor::new(grey, grey, grey), darkness * weakness)
+}
+
+/// Lift dark regions to a faint neutral glow, so one light does not switch off and on
+/// while the rest of the picture stays lit. Brighter colours are unchanged.
+pub(crate) fn keep_glow(color: FloatColor, glow: f32) -> FloatColor {
+    let lift = (glow - color.luminance()).max(0.0) * 255.0;
+    FloatColor::new(color.r + lift, color.g + lift, color.b + lift)
 }
 
 fn smoothstep((low, high): (f32, f32), value: f32) -> f32 {
@@ -84,6 +93,34 @@ mod tests {
         // The same picture is visibly green without the filter.
         let unfiltered = light(&mut sampler(0.0, 0.005), &captured(21, MEASURED_OFFSET));
         assert!(green_excess(unfiltered) >= 3, "{unfiltered:?}");
+    }
+
+    #[test]
+    fn a_dark_region_glows_steadily_instead_of_switching_off_and_on() {
+        let glowing = || {
+            let mut sampler = sampler(1.0, 0.02);
+            sampler.set_dark_glow(0.06);
+            sampler
+        };
+        for luma in 16..=24 {
+            let color = light(&mut glowing(), &captured(luma, MEASURED_OFFSET));
+            assert!((14..=17).contains(&color.g), "luma {luma}: {color:?}");
+        }
+        assert_eq!(
+            light(&mut glowing(), &solid(120, 90, 60)),
+            RgbColor::new(120, 90, 60)
+        );
+    }
+
+    #[test]
+    fn a_fully_black_picture_still_turns_the_glow_off() {
+        let mut sampler = sampler(1.0, 0.02);
+        sampler.set_dark_glow(0.06);
+        sampler.set_black_frame_timing(0, 20);
+        assert!(light(&mut sampler, &captured(20, MEASURED_OFFSET)).g > 0);
+        light(&mut sampler, &solid(0, 0, 0));
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert_eq!(light(&mut sampler, &solid(0, 0, 0)), RgbColor::new(0, 0, 0));
     }
 
     #[test]

@@ -86,6 +86,13 @@ pub struct LiveSettings {
     #[serde(default = "crate::config::default_adaptive_response")]
     #[schema(minimum = 0, maximum = 1, default = 1.0)]
     pub adaptive_response: f32,
+    /// Faint neutral light kept on in dark regions, 0 (off) to 0.12.
+    #[serde(default = "crate::config::default_dark_glow")]
+    #[schema(minimum = 0, maximum = 0.12, default = 0.06)]
+    pub dark_glow: f32,
+    /// Sample the picture behind subtitles and menu text; screen-edge mapping only.
+    #[serde(default = "default_true")]
+    pub ignore_text: bool,
     #[serde(default = "default_smoothing_factor")]
     #[schema(minimum = 0.05, maximum = 1, default = 0.35)]
     pub smoothing_factor: f32,
@@ -170,6 +177,7 @@ impl LiveSettings {
             ("noise_gate_threshold", self.noise_gate_threshold, 0.0, 0.06),
             ("dark_tint_filter", self.dark_tint_filter, 0.0, 2.0),
             ("adaptive_response", self.adaptive_response, 0.0, 1.0),
+            ("dark_glow", self.dark_glow, 0.0, 0.12),
             ("smoothing_factor", self.smoothing_factor, 0.05, 1.0),
             (
                 "rise_smoothing_factor",
@@ -2079,6 +2087,8 @@ mod tests {
             noise_gate_threshold: 0.02,
             dark_tint_filter: crate::config::default_dark_tint_filter(),
             adaptive_response: crate::config::default_adaptive_response(),
+            dark_glow: crate::config::default_dark_glow(),
+            ignore_text: true,
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,

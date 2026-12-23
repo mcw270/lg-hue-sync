@@ -12,6 +12,8 @@ export interface LiveSettings {
   noise_gate_threshold: number;
   dark_tint_filter: number;
   adaptive_response: number;
+  dark_glow: number;
+  ignore_text: boolean;
   smoothing_factor: number;
   rise_smoothing_factor: number;
   fall_smoothing_factor: number;
@@ -45,6 +47,8 @@ export const initialSettings: LiveSettings = {
   noise_gate_threshold: 0.02,
   dark_tint_filter: 1,
   adaptive_response: 1,
+  dark_glow: 0.06,
+  ignore_text: true,
   smoothing_factor: 0.35,
   rise_smoothing_factor: 0.35,
   fall_smoothing_factor: 0.35,
@@ -75,6 +79,7 @@ export type NumericKey =
   | 'noise_gate_threshold'
   | 'dark_tint_filter'
   | 'adaptive_response'
+  | 'dark_glow'
   | 'hue_output_brightness'
   | 'nanoleaf_output_brightness';
 export const faders: {
@@ -146,6 +151,13 @@ export const faders: {
     stops: [0, 0.25, 0.5, 0.75, 1],
     format: (v) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`),
     help: 'Speeds up big picture changes such as cuts and fast motion. Small changes keep following Response, so lights stay calm.',
+  },
+  {
+    key: 'dark_glow',
+    label: 'Dark scene glow',
+    stops: [0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12],
+    format: (v) => (v === 0 ? 'Off' : `${Number((v * 100).toFixed(0))}%`),
+    help: 'Keeps a faint, steady light in dark scenes so single lights do not switch off and on. Lights still go out when the whole picture is black. No effect with Strict black.',
   },
   {
     key: 'dark_tint_filter',

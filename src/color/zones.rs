@@ -2,7 +2,7 @@ use crate::color::active_image::ActiveImageTracker;
 use crate::color::edge::EdgeRegion;
 use crate::color::gamut::{rgb_to_xy_brightness, HueGamut};
 use crate::color::sampling::RegionSample;
-use crate::color::{near_black, response};
+use crate::color::{near_black, overlay, response};
 use crate::config::{apply_light_mapping, LightMapping, LightZone};
 use palette::{FromColor, Hsv, Mix, Srgb};
 
@@ -221,6 +221,7 @@ pub struct ColorProcessor {
     room_response: bool,
     dark_tint_filter: f32,
     adaptive_response: f32,
+    dark_glow: f32,
 }
 
 impl ColorProcessor {
@@ -244,6 +245,7 @@ impl ColorProcessor {
             room_response: false,
             dark_tint_filter: 0.0,
             adaptive_response: 0.0,
+            dark_glow: 0.0,
         }
     }
 
@@ -338,6 +340,10 @@ impl ColorProcessor {
         self.adaptive_response = strength.clamp(0.0, 1.0);
     }
 
+    pub fn set_dark_glow(&mut self, glow: f32) {
+        self.dark_glow = glow.clamp(0.0, 0.12);
+    }
+
     pub fn set_max_color_step(&mut self, step: u8) {
         self.max_color_step = step.max(1);
     }
@@ -395,6 +401,9 @@ impl ColorProcessor {
                 0.8
             };
         target = self.transform_with_gate(target, threshold);
+        if !self.room_response && !self.strict_blackout {
+            target = near_black::keep_glow(target, self.dark_glow);
+        }
         if self.strict_blackout && target == FloatColor::default() {
             return target;
         }
@@ -477,6 +486,7 @@ pub struct ZoneSampler {
     zones: Vec<LightZone>,
     smoothed_colors: Vec<FloatColor>,
     fine_colors: Vec<(u8, FloatColor)>,
+    ignore_text: bool,
     processor: ColorProcessor,
     black_frame: super::black_frame::BlackFrameGuard,
     letterbox_detection: bool,
@@ -505,6 +515,7 @@ impl ZoneSampler {
             zones,
             smoothed_colors: vec![FloatColor::default(); len],
             fine_colors: Vec::new(),
+            ignore_text: false,
             processor: ColorProcessor::new(
                 smoothing_factor,
                 hdr_tone_mapping,
@@ -582,6 +593,14 @@ impl ZoneSampler {
 
     pub fn set_adaptive_response(&mut self, strength: f32) {
         self.processor.set_adaptive_response(strength);
+    }
+
+    pub fn set_dark_glow(&mut self, glow: f32) {
+        self.processor.set_dark_glow(glow);
+    }
+
+    pub fn set_ignore_text(&mut self, enabled: bool) {
+        self.ignore_text = enabled;
     }
 
     pub fn set_max_color_step(&mut self, step: u8) {
@@ -903,19 +922,23 @@ impl ZoneSampler {
         };
         let columns = pixels(rect.x_min, x_range, (edge.x_min, edge.x_max), width);
         let rows = pixels(rect.y_min, y_range, (edge.y_min, edge.y_max), height);
+        let read = |x: u32, y: u32| {
+            let offset = (y as usize * width as usize + x as usize) * 4;
+            match data.get(offset..offset + 3) {
+                Some(&[b, g, r]) if is_bgra => Some(RgbColor::new(r, g, b)),
+                Some(&[r, g, b]) => Some(RgbColor::new(r, g, b)),
+                _ => None,
+            }
+        };
         for y in rows.step_by(2) {
             let ny = ((y as f32 + 0.5) / height as f32 - rect.y_min) / y_range;
             for x in columns.clone().step_by(2) {
-                let offset = (y as usize * width as usize + x as usize) * 4;
-                let Some(&[first, g, third]) = data.get(offset..offset + 3) else {
+                let Some(mut pixel) = read(x, y) else {
                     continue;
                 };
-                let (r, b) = if is_bgra {
-                    (third, first)
-                } else {
-                    (first, third)
-                };
-                let pixel = RgbColor::new(r, g, b);
+                if self.ignore_text {
+                    pixel = overlay::behind_text(pixel, y, height, |row| read(x, row));
+                }
                 let nx = ((x as f32 + 0.5) / width as f32 - rect.x_min) / x_range;
                 let weight = self.processor.sample_weight(pixel.saturation()) * edge.weight(nx, ny);
                 region.add(pixel, weight);
