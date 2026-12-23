@@ -281,12 +281,28 @@ fn calibration_zone_colors(
     zones
         .iter()
         .map(|zone| {
-            (
-                zone.channel_id,
-                calibration_color(pattern, zone_center(zone)),
-            )
+            let color = match pattern {
+                CalibrationPattern::Perimeter => channel_color(zone.channel_id),
+                _ => calibration_color(pattern, zone_center(zone)),
+            };
+            (zone.channel_id, color)
         })
         .collect()
+}
+
+/// Tells neighbouring channels apart, so each one's place on the wall can be seen.
+fn channel_color(channel_id: u8) -> RgbColor {
+    const COLORS: [(u8, u8, u8); 7] = [
+        (255, 0, 0),
+        (0, 255, 0),
+        (0, 0, 255),
+        (255, 200, 0),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    let (r, g, b) = COLORS[usize::from(channel_id) % COLORS.len()];
+    RgbColor::new(r, g, b)
 }
 
 fn zone_center(zone: &config::LightZone) -> (f32, f32) {
@@ -2222,6 +2238,17 @@ impl WatchdogHeartbeat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perimeter_pattern_gives_neighbouring_channels_different_colors() {
+        let zones: Vec<_> = (0..10)
+            .map(|id| config::LightZone::from_3d_position(id, "light", [0.0, 0.8, 0.0]))
+            .collect();
+        let colors = calibration_zone_colors(CalibrationPattern::Perimeter, &zones);
+        for channel in 0..10 {
+            assert_ne!(colors[channel].1, colors[(channel + 1) % 10].1);
+        }
+    }
 
     #[test]
     fn management_updates_keep_hue_subscription_until_output_stops() {
