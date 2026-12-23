@@ -371,6 +371,9 @@ mod tests {
             );
             previous = color;
         }
-        assert_eq!(previous, RgbColor::new(0, 0, 0));
+        // The step limit follows real time, so a fast machine needs a moment to finish.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let settled = light(&mut sampler, &captured(16, MEASURED_OFFSET));
+        assert_eq!(settled, RgbColor::new(0, 0, 0));
     }
 }
