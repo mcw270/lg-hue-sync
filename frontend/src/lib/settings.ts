@@ -157,7 +157,7 @@ export const faders: {
     label: 'Dark scene glow',
     stops: [0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12],
     format: (v) => (v === 0 ? 'Off' : `${Number((v * 100).toFixed(0))}%`),
-    help: 'Keeps a faint, steady light in dark scenes so single lights do not switch off and on. Lights still go out when the whole picture is black. No effect with Strict black.',
+    help: 'Keeps a faint, steady light in dark scenes, coloured by nearby highlights, so single lights do not switch off and on. Lights still go out when the whole picture is black. No effect with Strict black.',
   },
   {
     key: 'dark_tint_filter',

@@ -2,7 +2,8 @@
 //!
 //! Captured dark pixels carry a chroma error of a code or two. Once red and blue clip at
 //! zero, that error is all that is left and reads as green. Colour fades out only where it
-//! is both dark and weak, so deliberately dark colours survive.
+//! is both dark and weak. A region's highlights are bright enough to trust, so when they
+//! are clearly coloured the region keeps its colour, however dark it is on average.
 
 use super::zones::FloatColor;
 
@@ -14,24 +15,43 @@ pub const DEFAULT_DARK_GLOW: f32 = 0.06;
 const DARK_LUMINANCE: (f32, f32) = (0.06, 0.16);
 /// Encoded component spread treated as error, fading to deliberate colour, at strength 1.
 const WEAK_SPREAD: (f32, f32) = (6.0, 16.0);
+/// Component spread at which a highlight's colour starts to tint the glow, and fully does.
+const TRUSTED_SPREAD: (f32, f32) = (5.0, 12.0);
 
-pub(crate) fn neutralize(color: FloatColor, strength: f32) -> FloatColor {
+pub(crate) fn neutralize(color: FloatColor, highlight: FloatColor, strength: f32) -> FloatColor {
     if strength <= 0.0 {
         return color;
     }
     let luminance = color.luminance();
-    let spread = color.r.max(color.g).max(color.b) - color.r.min(color.g).min(color.b);
+    let spread = spread(color).max(spread(highlight));
     let darkness = 1.0 - smoothstep(DARK_LUMINANCE, luminance);
     let weakness = 1.0 - smoothstep(WEAK_SPREAD, spread / strength);
     let grey = luminance * 255.0;
     color.lerp(FloatColor::new(grey, grey, grey), darkness * weakness)
 }
 
-/// Lift dark regions to a faint neutral glow, so one light does not switch off and on
-/// while the rest of the picture stays lit. Brighter colours are unchanged.
-pub(crate) fn keep_glow(color: FloatColor, glow: f32) -> FloatColor {
-    let lift = (glow - color.luminance()).max(0.0) * 255.0;
-    FloatColor::new(color.r + lift, color.g + lift, color.b + lift)
+/// Lift dark regions to a faint glow in the colour of their highlights, so one light does
+/// not switch off and on while the rest of the picture stays lit. Brighter light is unchanged.
+pub(crate) fn keep_glow(color: FloatColor, highlight: FloatColor, glow: f32) -> FloatColor {
+    let peak = brightest(highlight);
+    if glow <= 0.0 {
+        return color;
+    }
+    let trust = smoothstep(TRUSTED_SPREAD, spread(highlight));
+    let tint = FloatColor::new(1.0, 1.0, 1.0).lerp(highlight.scale(1.0 / peak.max(1.0)), trust);
+    // A saturated colour uses fewer emitters, so give it up to twice the level of white.
+    let level = glow * 255.0 * (1.0 + spread(tint));
+    let missing = (1.0 - brightest(color) / level).max(0.0);
+    let lift = tint.scale(level * missing);
+    FloatColor::new(color.r + lift.r, color.g + lift.g, color.b + lift.b)
+}
+
+fn brightest(color: FloatColor) -> f32 {
+    color.r.max(color.g).max(color.b)
+}
+
+fn spread(color: FloatColor) -> f32 {
+    brightest(color) - color.r.min(color.g).min(color.b)
 }
 
 fn smoothstep((low, high): (f32, f32), value: f32) -> f32 {
@@ -110,6 +130,35 @@ mod tests {
             light(&mut glowing(), &solid(120, 90, 60)),
             RgbColor::new(120, 90, 60)
         );
+    }
+
+    /// Black, with a quarter of the columns lit in `color`.
+    fn patch(color: [u8; 3]) -> Vec<u8> {
+        let [r, g, b] = color;
+        let columns = [[r, g, b, 255], [r, g, b, 255]]
+            .into_iter()
+            .chain([[0, 0, 0, 255]; 6]);
+        let row: Vec<u8> = columns.flatten().collect();
+        row.repeat((SIZE * SIZE / 8) as usize)
+    }
+
+    #[test]
+    fn a_dark_scene_glows_in_the_colour_of_its_highlights() {
+        let glow = |color| {
+            let mut sampler = sampler(1.0, 0.02);
+            sampler.set_peak_weight(0.1);
+            sampler.set_dark_glow(0.06);
+            light(&mut sampler, &patch(color))
+        };
+        let red = glow([60, 6, 6]);
+        assert!(
+            red.r >= 20 && red.r > red.g * 3 && red.r > red.b * 3,
+            "{red:?}"
+        );
+        let teal = glow([6, 40, 44]);
+        assert!(teal.b > teal.r * 2 && teal.g > teal.r * 2, "{teal:?}");
+        let white = glow([50, 50, 50]);
+        assert!(white.r.abs_diff(white.b) <= 1 && white.r >= 14, "{white:?}");
     }
 
     #[test]

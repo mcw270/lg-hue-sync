@@ -350,11 +350,16 @@ impl ColorProcessor {
 
     /// Shared per-colour adjustment; sampling and temporal response remain separate.
     pub fn transform_color(&self, target: FloatColor) -> FloatColor {
-        self.transform_with_gate(target, self.noise_gate_threshold)
+        self.transform_with_gate(target, target, self.noise_gate_threshold)
     }
 
-    fn transform_with_gate(&self, target: FloatColor, threshold: f32) -> FloatColor {
-        let mut target = near_black::neutralize(target, self.dark_tint_filter);
+    fn transform_with_gate(
+        &self,
+        target: FloatColor,
+        highlight: FloatColor,
+        threshold: f32,
+    ) -> FloatColor {
+        let mut target = near_black::neutralize(target, highlight, self.dark_tint_filter);
         if threshold > 0.0 {
             target = target.apply_noise_gate(threshold);
         }
@@ -400,9 +405,9 @@ impl ColorProcessor {
             } else {
                 0.8
             };
-        target = self.transform_with_gate(target, threshold);
+        target = self.transform_with_gate(target, peak, threshold);
         if !self.room_response && !self.strict_blackout {
-            target = near_black::keep_glow(target, self.dark_glow);
+            target = near_black::keep_glow(target, peak, self.dark_glow);
         }
         if self.strict_blackout && target == FloatColor::default() {
             return target;
