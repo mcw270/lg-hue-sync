@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add **Light mapping: Screen edge** for TV-attached Hue gradient lights, with an adjustable edge width. Each channel samples its share of the picture's perimeter; corners sample both adjacent edges. Room projection remains the default.
+- Hold the letterbox crop through dark scenes, subtitles and menus, and detect 4:3 pillarbox bars.
+- Show each channel's real sampled region and the detected picture area in the colour preview.
+
 ## [1.5.1] - 2026-12-01
 
 - Keep the last light colours through reported HDMI timing and SDR, HDR10 or Dolby Vision changes. Resume on the first ready, non-black frame within the existing five-second hold.

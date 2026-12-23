@@ -4,11 +4,26 @@ export interface Rgb {
   b: number;
 }
 
+export interface NormalizedRect {
+  x_min: number;
+  x_max: number;
+  y_min: number;
+  y_max: number;
+}
+
+export type ActiveImage = NormalizedRect;
+
+export interface EdgeRegion extends NormalizedRect {
+  edge: 'top' | 'right' | 'bottom' | 'left';
+}
+
 export interface HueZone {
   channel_id: number;
   name: string;
   hue_device_id?: string | null;
   hue_positions?: number[][];
+  hue_channel_position?: number[] | null;
+  edge_regions?: EdgeRegion[];
   x_min: number;
   x_max: number;
   y_min: number;
@@ -33,6 +48,7 @@ export interface PreviewStatus {
   pipeline_state: string;
   capture_hardware: boolean;
   hue_zones: HueZone[];
+  active_image?: ActiveImage;
   hue_colors: [number, Rgb][];
   nanoleaf_colors: Rgb[];
 }

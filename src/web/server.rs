@@ -1,7 +1,7 @@
 use super::diagnostics::{self, Diagnostics};
 use super::preview::{self, PreviewFrame, PreviewState};
 use crate::{
-    color::RgbColor,
+    color::{ActiveRect, RgbColor},
     config::{
         Config, HueMapping, LightMapping, LightZone, NanoleafAlignment, NanoleafConfig,
         PresetTuning,
@@ -412,6 +412,7 @@ pub struct SharedState {
     pub live_hue_colors: RwLock<Vec<(u8, RgbColor)>>,
     pub live_nanoleaf_colors: RwLock<Vec<RgbColor>>,
     pub hue_zones: RwLock<Vec<LightZone>>,
+    pub active_image: RwLock<ActiveRect>,
     pub calibration_pattern: RwLock<Option<CalibrationPattern>>,
 }
 
@@ -461,6 +462,7 @@ impl SharedState {
             live_hue_colors: RwLock::new(Vec::new()),
             live_nanoleaf_colors: RwLock::new(Vec::new()),
             hue_zones: RwLock::new(hue_zones),
+            active_image: RwLock::new(ActiveRect::default()),
             calibration_pattern: RwLock::new(None),
         }
     }
@@ -696,6 +698,8 @@ struct StatusResponse {
     nanoleaf_colors: Vec<RgbColor>,
     hue_colors: Vec<(u8, RgbColor)>,
     hue_zones: Vec<LightZone>,
+    /// Picture area that zone coordinates are relative to; excludes detected black bars.
+    active_image: ActiveRect,
     calibration_pattern: Option<&'static str>,
 }
 
@@ -1297,6 +1301,7 @@ async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
         nanoleaf_colors: shared.live_nanoleaf_colors.read().unwrap().clone(),
         hue_colors: shared.live_hue_colors.read().unwrap().clone(),
         hue_zones: shared.hue_zones.read().unwrap().clone(),
+        active_image: *shared.active_image.read().unwrap(),
         calibration_pattern: shared
             .calibration_pattern
             .read()

@@ -108,7 +108,21 @@ export function mockApi(): Plugin {
     hue_zones: zones.map(({ demo_position, ...zone }) => ({
       ...zone,
       ...demoSamplingBounds(demo_position, settings.depth_influence),
+      hue_channel_position: demo_position,
+      edge_regions:
+        settings.hue_mapping === 'screen-edge' && zone.hue_device_id === 'demo-gradient'
+          ? [
+              {
+                edge: 'right' as const,
+                x_min: 1 - settings.edge_width,
+                x_max: 1,
+                y_min: zone.channel_id === 4 ? 0 : 0.5,
+                y_max: zone.channel_id === 4 ? 0.5 : 1,
+              },
+            ]
+          : [],
     })),
+    active_image: { x_min: 0, x_max: 1, y_min: 0.13, y_max: 0.87 },
     hue_colors: zones.map((zone) => [zone.channel_id, color(zone.channel_id)]),
     nanoleaf_colors: Array.from({ length: 40 }, (_, i) => color(i)),
     diagnostics: {

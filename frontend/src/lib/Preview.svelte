@@ -4,15 +4,25 @@
   import { Button } from './components/ui/button';
   import {
     FrozenPreview,
-    deviceColor,
     drawPreview,
     groupHueZones,
-    orientationDescription,
-    orientationPath,
+    hueOrientation,
     rgbCss,
     validatePreviewFrame,
   } from './preview';
-  import type { PreviewSettings, PreviewState, PreviewStatus } from './preview-types';
+  import type {
+    NormalizedRect,
+    PreviewSettings,
+    PreviewState,
+    PreviewStatus,
+  } from './preview-types';
+  import {
+    describePlacement,
+    describeSampling,
+    fullImage,
+    hasBlackBars,
+    sampledRegions,
+  } from './sampling';
 
   let {
     status,
@@ -33,6 +43,11 @@
     preview = state;
   });
   const devices = $derived(groupHueZones(status?.hue_zones || []));
+  const image = $derived(status?.active_image ?? fullImage);
+  const channelColors = $derived(new Map(status?.hue_colors || []));
+  const position = (rect: NormalizedRect) =>
+    `inset-inline-start:${rect.x_min * 100}%;inset-block-start:${rect.y_min * 100}%;` +
+    `inline-size:${(rect.x_max - rect.x_min) * 100}%;block-size:${(rect.y_max - rect.y_min) * 100}%`;
   const supported = $derived(
     status?.pipeline_state === 'running' && status.capture_hardware === true,
   );
@@ -104,7 +119,11 @@
   </div>
   <label><input type="checkbox" bind:checked={live} /> Live HDMI preview</label>
   <p class="preview-message" role="status" aria-live="polite">
-    {live ? (liveFrame ? 'Live captured image' : 'Waiting for active HDMI capture…') : preview.message}
+    {live
+      ? liveFrame
+        ? 'Live captured image'
+        : 'Waiting for active HDMI capture…'
+      : preview.message}
   </p>
   <div
     class="screen"
@@ -127,46 +146,60 @@
       ></canvas>
     </div>
     {#if regions}
-      <div class="zones" aria-label="Hue screen sampling zones">
-        {#each devices as device (device.key)}
-          {@const color = deviceColor(device, status?.hue_colors || [])}
-          {@const orientation = orientationDescription(device.positions)}
+      <div class="zones" aria-hidden="true">
+        {#if hasBlackBars(image)}
+          <div class="active-image" style={position(image)}></div>
+        {/if}
+        {#each sampledRegions(status?.hue_zones || [], image) as region (region.key)}
+          {@const color = channelColors.get(region.zone.channel_id)}
           <div
             class="zone"
-            style:inset-inline-start={`${device.x_min * 100}%`}
-            style:inset-block-start={`${device.y_min * 100}%`}
-            style:inline-size={`${(device.x_max - device.x_min) * 100}%`}
-            style:block-size={`${(device.y_max - device.y_min) * 100}%`}
-            style:border-color={rgbCss(color)}
-            style:background={rgbCss(color, 0.18)}
-            title={`${device.channels.map((zone) => `Channel ${zone.channel_id}: ${zone.name}`).join('\n')}\nHue layout: ${orientation || 'orientation unavailable'}`}
+            style={`${position(region)};border-color:${rgbCss(color)};background:${rgbCss(color, 0.35)}`}
           >
-            <span class="zone-name">{device.name}</span>
-            {#if orientation}
-              <span class="orientation" role="img" aria-label={orientation} title={orientation}>
-                <svg
-                  viewBox="0 0 32 40"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"><path d={orientationPath(device.positions)} /></svg
-                >
-              </span>
-            {/if}
+            <span class="zone-name">{region.zone.channel_id}</span>
           </div>
         {/each}
       </div>
-      {#each edges as edge (edge.name)}
-        <div class={`edge edge-${edge.name}`} aria-hidden="true">
-          {#each edge.colors as color, index (`${edge.name}-${index}`)}<span
-              style:background={rgbCss(color)}
-            ></span>{/each}
-        </div>
-      {/each}
+      {#if status?.nanoleaf_colors?.length}
+        {#each edges as edge (edge.name)}
+          <div class={`edge edge-${edge.name}`} aria-hidden="true">
+            {#each edge.colors as color, index (`${edge.name}-${index}`)}<span
+                style:background={rgbCss(color)}
+              ></span>{/each}
+          </div>
+        {/each}
+      {/if}
     {/if}
   </div>
+  {#if regions && devices.length}
+    <div class="legend">
+      <p class="preview-message">
+        Outlines show exactly what each light samples.{hasBlackBars(image)
+          ? ' The dashed line is the picture inside the black bars.'
+          : ''}
+      </p>
+      {#each devices as device (device.key)}
+        {@const orientation = hueOrientation(device.positions)}
+        <h3>{device.name}{orientation ? ` · ${orientation}` : ''}</h3>
+        <ul>
+          {#each device.channels as zone (zone.channel_id)}
+            <li>
+              <span
+                class="swatch"
+                style:background={rgbCss(channelColors.get(zone.channel_id))}
+                aria-hidden="true"
+              ></span>
+              <strong>{zone.channel_id}</strong>
+              {describeSampling(zone)}
+              <span class="placement">
+                Placed {describePlacement(zone.hue_channel_position)} in the Hue app
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/each}
+    </div>
+  {/if}
   <div class="preview-actions">
     <Button
       onclick={() => controller.capture()}
@@ -180,12 +213,13 @@
         stroke="currentColor"
         stroke-width="1.8"
         aria-hidden="true"
-        ><path d="m8 6 2-3h4l2 3h4a1 1 0 0 1 1 1v13H3V7a1 1 0 0 1 1-1Z" /><circle
+      >
+        <path d="m8 6 2-3h4l2 3h4a1 1 0 0 1 1 1v13H3V7a1 1 0 0 1 1-1Z" /><circle
           cx="12"
           cy="12"
           r="4"
-        /></svg
-      >
+        />
+      </svg>
       Capture frame
     </Button>
     <Toggle variant="outline" bind:pressed={regions}>Light regions</Toggle>
@@ -294,26 +328,32 @@
     line-height: 1.25;
     font-weight: 700;
   }
-  .orientation {
+  .active-image {
     position: absolute;
-    inset-inline-end: 0.35rem;
-    inset-block-end: 0.35rem;
-    display: grid;
-    place-items: center;
-    inline-size: 44px;
-    block-size: 48px;
-    max-inline-size: calc(100% - 0.7rem);
-    max-block-size: calc(100% - 0.7rem);
-    background: oklch(0 0 none / 0.8);
-    color: oklch(1 0 none);
-    border-radius: 0.3rem;
-    pointer-events: auto;
+    border: 1px dashed oklch(1 0 none / 0.7);
   }
-  .orientation svg {
-    inline-size: 36px;
-    block-size: 40px;
-    max-inline-size: 100%;
-    max-block-size: 100%;
+  .legend {
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+  }
+  .legend h3 {
+    font-weight: 650;
+  }
+  .legend li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .swatch {
+    inline-size: 0.9rem;
+    block-size: 0.9rem;
+    border: 1px solid var(--card-border);
+    border-radius: 0.2rem;
+  }
+  .placement {
+    color: var(--text-muted);
   }
   .edge {
     position: absolute;

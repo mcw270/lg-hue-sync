@@ -80,37 +80,6 @@ export function hueOrientation(positions: number[][]): string {
   return ['Left ↔ right', 'Front ↔ back', 'Up ↔ down'][dominant];
 }
 
-export function orientationDescription(positions: number[][]): string {
-  const orientation = hueOrientation(positions);
-  return orientation === 'Front ↔ back'
-    ? 'Along room depth; monitor end is front, toward the TV wall. Does not indicate LED facing.'
-    : orientation;
-}
-
-export function orientationPath(positions: number[][]): string {
-  const paths: Record<string, string> = {
-    'Front ↔ back':
-      'M5 3h22v12H5ZM12 18h8m-4-3v3m0 5v10m-5-5 5-5 5 5m-5 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
-    'Left ↔ right': 'M4 20h24M10 14l-6 6 6 6m12-12 6 6-6 6',
-    'Up ↔ down': 'M16 5v30M10 11l6-6 6 6m-12 18 6 6 6-6',
-    Angled: 'M5 31 27 9M5 23v8h8M19 9h8v8',
-    'Multi-point layout': 'M5 30V11h22v19',
-  };
-  return paths[hueOrientation(positions)] || '';
-}
-
-export function deviceColor(device: HueDevice, colors: [number, Rgb][]): Rgb {
-  const byChannel = new Map(colors);
-  const samples = device.channels
-    .map((zone) => byChannel.get(zone.channel_id))
-    .filter((color): color is Rgb => Boolean(color));
-  const average = (component: keyof Rgb) =>
-    samples.length
-      ? Math.round(samples.reduce((sum, color) => sum + color[component], 0) / samples.length)
-      : 0;
-  return { r: average('r'), g: average('g'), b: average('b') };
-}
-
 export function rgbCss(color?: Rgb, alpha?: number): string {
   const rgb = [color?.r || 0, color?.g || 0, color?.b || 0].map((value) =>
     Math.max(0, Math.min(255, value)),

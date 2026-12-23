@@ -9,6 +9,9 @@
     blendMode,
     blendModes,
     colourModes,
+    edgeWidthHelp,
+    edgeWidthStops,
+    mappingModes,
     faders,
     responseMode,
     responseModes,
@@ -77,6 +80,7 @@
       help: 'Widen sampling toward the rear of the room, capped at 37.5% before clipping.',
     },
   ];
+  let mappingHelp = $state('Choose which part of the picture each Hue light follows.');
   let depthHelp = $state(
     'Changes sampling size using Hue room depth; keeps channel positions unchanged.',
   );
@@ -302,6 +306,28 @@
             disabled={model.busy}
             onchange={(patch) => model.patch(patch)}
           />
+          <Segmented
+            label="Light mapping"
+            options={mappingModes}
+            value={settings?.hue_mapping ?? 'room'}
+            disabled={!settings || model.busy}
+            onchange={(value) => model.patch({ hue_mapping: value as LiveSettings['hue_mapping'] })}
+            onhelp={(text) => (mappingHelp = text)}
+          />
+          {#if settings?.hue_mapping === 'screen-edge'}
+            <Fader
+              label="Edge width"
+              vertical={false}
+              value={settings.edge_width}
+              stops={edgeWidthStops}
+              format={(value) => `${Math.round(value * 100)}%`}
+              help={edgeWidthHelp}
+              disabled={model.busy}
+              onchange={(value) => model.patch({ edge_width: value })}
+              onhelp={() => (mappingHelp = edgeWidthHelp)}
+            />
+          {/if}
+          <p class="muted">{mappingHelp}</p>
           <Segmented
             label="Depth influence"
             options={depthOptions}

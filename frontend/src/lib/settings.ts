@@ -6,6 +6,8 @@ export interface LiveSettings {
   peak_weight: number;
   spatial_blend: number;
   depth_influence: number;
+  hue_mapping: 'room' | 'screen-edge';
+  edge_width: number;
   gamma: number;
   noise_gate_threshold: number;
   smoothing_factor: number;
@@ -35,6 +37,8 @@ export const initialSettings: LiveSettings = {
   peak_weight: 0.15,
   spatial_blend: 0.15,
   depth_influence: 0.5,
+  hue_mapping: 'room',
+  edge_width: 0.12,
   gamma: 1,
   noise_gate_threshold: 0.02,
   smoothing_factor: 0.35,
@@ -148,6 +152,21 @@ export const colourModes = [
     help: 'Richer saturation, stronger highlights and deeper contrast.',
   },
 ];
+export const edgeWidthStops = [0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25];
+export const mappingModes = [
+  {
+    value: 'screen-edge',
+    label: 'Screen edge',
+    help: 'Lights around the TV match the nearest edge of the picture, so the image seems to continue onto the wall. Single-colour room lights are unaffected.',
+  },
+  {
+    value: 'room',
+    label: 'Room',
+    help: 'Every light samples the part of the picture matching its position in the Hue app. This can be well inside the image.',
+  },
+];
+export const edgeWidthHelp =
+  'How far into the picture edge lights look. Narrow follows the very edge most closely; wide is calmer and picks up more of the scene.';
 export const responseModes = {
   low: [0.2, 0.18, 0.22, 6],
   default: [0.35, 0.35, 0.35, 12],

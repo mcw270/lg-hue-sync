@@ -1616,6 +1616,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             is_scene_cut = cut;
 
                             let active_rect = sampler.active_rect();
+                            *shared_state.active_image.write().unwrap() = active_rect;
                             if let Some(ref mut nl_s) = nanoleaf_sampler {
                                 nl_s.set_active_rect(active_rect);
                             }
