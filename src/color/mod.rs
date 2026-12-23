@@ -1,3 +1,4 @@
+pub(crate) mod active_image;
 pub(crate) mod black_frame;
 pub mod edge;
 pub mod gamut;

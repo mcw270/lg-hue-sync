@@ -1,3 +1,4 @@
+use crate::color::active_image::ActiveImageTracker;
 use crate::color::edge::EdgeRegion;
 use crate::color::gamut::{rgb_to_xy_brightness, HueGamut, HueXYBrightness};
 use crate::color::sampling::RegionSample;
@@ -422,7 +423,7 @@ fn elapsed_alpha(reference_alpha: f32, elapsed: Duration) -> f32 {
 }
 
 /// Active viewport bounds after detecting letterbox/pillarbox bars (normalized 0.0 to 1.0)
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ActiveRect {
     pub x_min: f32,
     pub x_max: f32,
@@ -448,6 +449,7 @@ pub struct ZoneSampler {
     black_frame: super::black_frame::BlackFrameGuard,
     letterbox_detection: bool,
     active_rect: ActiveRect,
+    active_image: ActiveImageTracker,
     frame_count: u64,
     last_global_color: RgbColor,
     last_sample: Option<Instant>,
@@ -479,6 +481,7 @@ impl ZoneSampler {
             black_frame: Default::default(),
             letterbox_detection,
             active_rect: ActiveRect::default(),
+            active_image: ActiveImageTracker::default(),
             frame_count: 0,
             last_global_color: RgbColor::new(0, 0, 0),
             last_sample: None,
@@ -518,6 +521,10 @@ impl ZoneSampler {
 
     pub fn set_letterbox_detection(&mut self, enabled: bool) {
         self.letterbox_detection = enabled;
+        if !enabled {
+            self.active_rect = ActiveRect::default();
+            self.active_image = ActiveImageTracker::default();
+        }
     }
 
     pub fn set_saturation_boost(&mut self, boost: f32) {
@@ -661,7 +668,7 @@ impl ZoneSampler {
         if self.letterbox_detection
             && (self.frame_count == 1 || self.frame_count.is_multiple_of(15))
         {
-            self.active_rect = Self::detect_active_rect(data, width, height, is_bgra);
+            self.active_rect = self.active_image.update(data, width, height);
         }
 
         // 1. Calculate overall global average color to detect sudden scene cuts
