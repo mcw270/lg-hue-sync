@@ -21,6 +21,8 @@ const TRUSTED_SPREAD: (f32, f32) = (5.0, 12.0);
 const GREEN_LEAD: (f32, f32) = (-1.0, 1.0);
 /// Brightest region highlight over which the glow fades in from a black picture.
 const LIT_PICTURE: (f32, f32) = (2.0, 10.0);
+/// Multiple of the glow level at which a region needs no lift.
+const GLOW_REACH: f32 = 3.0;
 const WHITE: FloatColor = FloatColor {
     r: 1.0,
     g: 1.0,
@@ -106,12 +108,13 @@ pub(crate) fn keep_glow(
     if glow <= 0.0 {
         return color;
     }
-    let tint = surroundings
-        .tint
-        .lerp(full_brightness(highlight), trust(highlight));
+    let own_colour = trust(highlight);
+    let own_tint = full_brightness(highlight);
+    let tint = surroundings.tint.lerp(own_tint, own_colour);
     // A saturated colour uses fewer emitters, so give it up to twice the level of white.
-    let level = glow * 255.0 * (1.0 + spread(tint));
-    let missing = (1.0 - brightest(color) / level).max(0.0);
+    let level = glow * 255.0 * (1.0 + own_colour * spread(tint));
+    // Fade the lift out slowly: a fixed floor would show every dark area as equally bright.
+    let missing = (1.0 - brightest(color) / (level * GLOW_REACH)).max(0.0);
     let lift = tint.scale(level * missing);
     FloatColor::new(color.r + lift.r, color.g + lift.g, color.b + lift.b)
 }
@@ -200,7 +203,7 @@ mod tests {
         for luma in 16..=24 {
             let dark = captured(luma, MEASURED_OFFSET);
             let color = beside(&dark, [90, 90, 90])[0];
-            assert!((14..=17).contains(&color.g), "luma {luma}: {color:?}");
+            assert!((14..=22).contains(&color.g), "luma {luma}: {color:?}");
         }
         assert_eq!(
             light(&mut glowing(), &solid(120, 90, 60)),
@@ -243,6 +246,16 @@ mod tests {
         assert!(amber.r > amber.g && amber.g > amber.b * 2, "{amber:?}");
         let blue = beside(&dark, [20, 40, 120])[0];
         assert!(blue.b > blue.r * 2, "{blue:?}");
+    }
+
+    /// A dark sweater, a dim wall and a lit wall from one paused film frame.
+    #[test]
+    fn dark_areas_of_different_brightness_stay_distinguishable() {
+        let level = |r, g, b| beside(&solid(r, g, b), [37, 42, 21])[0].g;
+        let (sweater, wall, lit) = (level(1, 5, 3), level(12, 18, 8), level(37, 42, 21));
+        assert!(sweater >= 14, "{sweater}");
+        assert!(wall >= sweater + 7, "{sweater} {wall}");
+        assert!(lit >= wall + 10, "{wall} {lit}");
     }
 
     /// Values from a paused film frame whose tan wall lit the lights white.
