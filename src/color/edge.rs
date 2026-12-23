@@ -76,12 +76,20 @@ impl EdgeRegion {
     }
 }
 
+/// Where each segment of a folded strip starts along the bottom edge, from the right.
+/// The end segments are half-length and mostly overhang the TV, so they get the corners.
+const FOLDED_CUTS: [f32; 8] = [0.0, 0.07, 0.14, 0.36, 0.64, 0.86, 0.93, 1.0];
+/// Perimeter coordinate of the middle of the bottom edge.
+const BOTTOM_CENTRE: f32 = 2.5;
+
 /// Give every TV-attached gradient channel its share of the picture's perimeter.
 /// Other lights keep the geometry they already have.
 pub(crate) fn assign_edge_regions(zones: &mut [LightZone], width: f32) {
+    let has_folded_strip = assign_folded_strip(zones, width);
     let (below, attached): (Vec<_>, Vec<_>) = zones
         .iter()
         .enumerate()
+        .filter(|(_, zone)| !is_folded_strip(&zone.hue_positions))
         .filter_map(|(index, zone)| Some((index, attached_position(zone)?)))
         .partition(|(index, _)| is_strip_below_screen(&zones[*index]));
     assign_bottom_edge(zones, below, width);
@@ -101,7 +109,10 @@ pub(crate) fn assign_edge_regions(zones: &mut [LightZone], width: f32) {
             ))
         })
         .collect();
-    let points: Vec<f32> = placed.iter().map(|(_, point)| *point).collect();
+    let mut points: Vec<f32> = placed.iter().map(|(_, point)| *point).collect();
+    if has_folded_strip {
+        points.push(BOTTOM_CENTRE);
+    }
     for (index, point) in placed {
         let regions = regions_between(
             point - reach(point, &points, -1.0),
@@ -122,6 +133,47 @@ fn assign_bottom_edge(zones: &mut [LightZone], mut strip: Vec<(usize, [f32; 3])>
         let region = EdgeRegion::new(ScreenEdge::Bottom, from, from + share, width);
         zones[index].set_edge_regions(vec![region]);
     }
+}
+
+/// The Bridge merges segments that land in the same coarse room cell, which leaves a level
+/// strip under the TV with three channels. Drawn from the right of the TV wall to the far
+/// left floor, it keeps five. The drawing is only a code: the strip itself is level.
+pub(crate) fn is_folded_strip(positions: &[[f32; 3]]) -> bool {
+    match positions {
+        [start, end] => {
+            start[0] > MIN_EDGE_DISTANCE
+                && end[0] < -MIN_EDGE_DISTANCE
+                && start[1] >= TV_WALL_MIN_Y
+                && end[1] <= -TV_WALL_MIN_Y
+                && end[2] < 0.0
+        }
+        _ => false,
+    }
+}
+
+/// Lays a folded strip's channels along the bottom edge by segment; returns whether any exist.
+fn assign_folded_strip(zones: &mut [LightZone], width: f32) -> bool {
+    let mut strip: Vec<(usize, usize)> = zones
+        .iter()
+        .enumerate()
+        .filter(|(_, zone)| is_folded_strip(&zone.hue_positions))
+        .filter_map(|(index, zone)| Some((usize::from(zone.hue_segment_index?), index)))
+        .filter(|(segment, _)| segment + 1 < FOLDED_CUTS.len())
+        .collect();
+    strip.sort_unstable();
+    for (order, &(segment, index)) in strip.iter().enumerate() {
+        let next = strip
+            .get(order + 1)
+            .map_or(FOLDED_CUTS.len() - 1, |(segment, _)| *segment);
+        let region = EdgeRegion::new(
+            ScreenEdge::Bottom,
+            FOLDED_CUTS[segment],
+            FOLDED_CUTS[next],
+            width,
+        );
+        zones[index].set_edge_regions(vec![region]);
+    }
+    !strip.is_empty()
 }
 
 /// Placed in the Hue app as a level line below the middle of the screen.
@@ -265,6 +317,52 @@ mod tests {
                 side.y_max > 0.999,
                 "the side reaches the lower corner: {side:?}"
             );
+        }
+    }
+
+    /// The strip drawn as a diagonal so the Bridge keeps five of its sections apart.
+    fn folded_layout() -> Vec<LightZone> {
+        let mut zones = vec![
+            gradient(0, "backlight", [0.4, 0.8, 0.0]),
+            gradient(1, "backlight", [0.4, 0.8, -0.4]),
+            gradient(2, "strip", [0.0, 0.8, -0.4]),
+            gradient(3, "strip", [0.0, -0.8, 0.0]),
+            gradient(4, "strip", [-0.8, -0.8, 0.0]),
+            gradient(5, "backlight", [-0.4, 0.8, -0.4]),
+            gradient(6, "backlight", [-0.4, 0.8, 0.0]),
+            gradient(7, "backlight", [-0.4, 0.8, 0.4]),
+            gradient(8, "backlight", [0.0, 0.8, 0.4]),
+            gradient(9, "backlight", [0.4, 0.8, 0.4]),
+        ];
+        for (channel, segment) in [(2, 3), (3, 4), (4, 5)] {
+            zones[channel].hue_segment_index = Some(segment);
+            zones[channel].hue_positions = vec![[1.0, 1.0, 0.0], [-0.9, -1.0, -1.0]];
+        }
+        zones
+    }
+
+    #[test]
+    fn a_folded_strip_follows_the_bottom_edge_from_right_to_left() {
+        for (left, right, expected) in [
+            (0.45, 0.55, vec![2]),
+            (0.27, 0.33, vec![3]),
+            (0.0, 0.04, vec![4, 5]),
+            (0.77, 0.88, vec![1]),
+        ] {
+            let data = frame(|x, y| {
+                if y > 0.9 && y < 0.98 && (left..right).contains(&x) {
+                    RED
+                } else {
+                    BLUE
+                }
+            });
+            let lit: Vec<usize> = sample(folded_layout(), edge_mapping(), &data)
+                .iter()
+                .enumerate()
+                .filter(|(_, color)| color.r > 10)
+                .map(|(channel, _)| channel)
+                .collect();
+            assert_eq!(lit, expected, "{left}..{right}");
         }
     }
 

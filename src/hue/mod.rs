@@ -6,6 +6,7 @@ pub mod reconnect;
 pub mod stream;
 pub mod tls;
 
+use crate::color::edge::is_folded_strip;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -498,6 +499,17 @@ fn select_entertainment_area<'a>(
     Ok((name.to_string(), selected))
 }
 
+fn parse_position(position: &Value) -> Option<[f32; 3]> {
+    let axis = |name| {
+        position
+            .get(name)
+            .and_then(Value::as_f64)
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite())
+    };
+    Some([axis("x")?, axis("y")?, axis("z")?])
+}
+
 fn zones_from_v2_configuration(
     configuration: &Value,
     entertainment_services: Option<&Vec<Value>>,
@@ -532,6 +544,20 @@ fn zones_from_v2_configuration(
                 counts
             },
         );
+    let positions_of = |service_id: &str| {
+        configuration
+            .pointer("/locations/service_locations")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|location| {
+                location.pointer("/service/rid").and_then(Value::as_str) == Some(service_id)
+            })?
+            .get("positions")
+            .and_then(Value::as_array)?
+            .iter()
+            .map(parse_position)
+            .collect::<Option<Vec<_>>>()
+    };
     let mut zones = channels
         .iter()
         .map(|channel| {
@@ -562,10 +588,14 @@ fn zones_from_v2_configuration(
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let service_id = members
-                .first()
-                .and_then(|member| member.pointer("/service/rid"))
-                .and_then(Value::as_str);
+            // A folded strip only borrows channels from the light mounted there.
+            let mut owners = members
+                .iter()
+                .filter_map(|member| member.pointer("/service/rid")?.as_str());
+            let first_owner = owners.clone().next();
+            let service_id = owners
+                .find(|id| !positions_of(id).is_some_and(|at| is_folded_strip(&at)))
+                .or(first_owner);
             let service = service_id.and_then(|id| {
                 entertainment_services?
                     .iter()
@@ -636,34 +666,7 @@ fn zones_from_v2_configuration(
                 &name,
                 [coordinate("x")?, coordinate("y")?, coordinate("z")?],
             );
-            zone.hue_positions = configuration
-                .pointer("/locations/service_locations")
-                .and_then(Value::as_array)
-                .and_then(|locations| {
-                    locations.iter().find(|location| {
-                        service_id.is_some()
-                            && location.pointer("/service/rid").and_then(Value::as_str)
-                                == service_id
-                    })
-                })
-                .and_then(|location| location.get("positions"))
-                .and_then(Value::as_array)
-                .and_then(|positions| {
-                    positions
-                        .iter()
-                        .map(|position| {
-                            let axis = |name| {
-                                position
-                                    .get(name)
-                                    .and_then(Value::as_f64)
-                                    .map(|value| value as f32)
-                                    .filter(|value| value.is_finite())
-                            };
-                            Some([axis("x")?, axis("y")?, axis("z")?])
-                        })
-                        .collect::<Option<Vec<_>>>()
-                })
-                .unwrap_or_default();
+            zone.hue_positions = service_id.and_then(positions_of).unwrap_or_default();
             zone.hue_device_id = device_id.map(ToOwned::to_owned);
             zone.hue_segment_index = segment_index;
             zone.hue_segment_count = segment_count;
@@ -1106,5 +1109,39 @@ mod tests {
         assert_eq!(zones[1].name, "Hue Flux ultra bright SL 1 · Segments 3–7");
         assert_eq!(zones[0].hue_segment_count, Some(7));
         assert_eq!(zones[1].hue_segment_count, Some(7));
+    }
+
+    #[test]
+    fn a_channel_shared_with_a_folded_strip_belongs_to_the_backlight() {
+        let member =
+            |rid: &str, index: u8| serde_json::json!({"service": {"rid": rid}, "index": index});
+        let position = serde_json::json!({"x": 0.4, "y": 0.8, "z": 0.0});
+        let layout = |end_y: f32| {
+            serde_json::json!({
+                "channels": [
+                    {"channel_id": 0, "position": position, "members": [
+                        member("strip", 0), member("strip", 1), member("backlight", 5)]},
+                    {"channel_id": 1, "position": position, "members": [member("strip", 3)]}
+                ],
+                "locations": {"service_locations": [
+                    {"service": {"rid": "strip"}, "positions": [
+                        {"x": 1.0, "y": 1.0, "z": 0.0}, {"x": -0.9, "y": end_y, "z": -1.0}]},
+                    {"service": {"rid": "backlight"}, "positions": [{"x": 0.0, "y": 0.8, "z": 0.0}]}
+                ]}
+            })
+        };
+        let segments = |end_y| -> Vec<Option<u8>> {
+            zones_from_v2_configuration(&layout(end_y), None, None)
+                .unwrap()
+                .iter()
+                .map(|zone| zone.hue_segment_index)
+                .collect()
+        };
+        assert_eq!(segments(-1.0), [Some(5), Some(3)]);
+        assert_eq!(
+            segments(1.0),
+            [Some(0), Some(3)],
+            "other layouts keep their owner"
+        );
     }
 }
