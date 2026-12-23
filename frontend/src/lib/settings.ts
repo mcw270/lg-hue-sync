@@ -11,6 +11,7 @@ export interface LiveSettings {
   gamma: number;
   noise_gate_threshold: number;
   dark_tint_filter: number;
+  adaptive_response: number;
   smoothing_factor: number;
   rise_smoothing_factor: number;
   fall_smoothing_factor: number;
@@ -43,6 +44,7 @@ export const initialSettings: LiveSettings = {
   gamma: 1,
   noise_gate_threshold: 0.02,
   dark_tint_filter: 1,
+  adaptive_response: 1,
   smoothing_factor: 0.35,
   rise_smoothing_factor: 0.35,
   fall_smoothing_factor: 0.35,
@@ -72,6 +74,7 @@ export type NumericKey =
   | 'max_color_step'
   | 'noise_gate_threshold'
   | 'dark_tint_filter'
+  | 'adaptive_response'
   | 'hue_output_brightness'
   | 'nanoleaf_output_brightness';
 export const faders: {
@@ -136,6 +139,13 @@ export const faders: {
     stops: [0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.06],
     format: (v) => `${Number((v * 100).toFixed(1))}%`,
     help: 'Treats very dark screen regions as black. Strict black turns those lights fully off.',
+  },
+  {
+    key: 'adaptive_response',
+    label: 'Fast changes',
+    stops: [0, 0.25, 0.5, 0.75, 1],
+    format: (v) => (v === 0 ? 'Off' : `${Math.round(v * 100)}%`),
+    help: 'Speeds up big picture changes such as cuts and fast motion. Small changes keep following Response, so lights stay calm.',
   },
   {
     key: 'dark_tint_filter',

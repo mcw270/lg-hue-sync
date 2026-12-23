@@ -1,8 +1,8 @@
 use crate::color::active_image::ActiveImageTracker;
 use crate::color::edge::EdgeRegion;
-use crate::color::gamut::{rgb_to_xy_brightness, HueGamut, HueXYBrightness};
-use crate::color::near_black;
+use crate::color::gamut::{rgb_to_xy_brightness, HueGamut};
 use crate::color::sampling::RegionSample;
+use crate::color::{near_black, response};
 use crate::config::{apply_light_mapping, LightMapping, LightZone};
 use palette::{FromColor, Hsv, Mix, Srgb};
 
@@ -53,21 +53,6 @@ impl RgbColor {
         }
     }
 
-    /// Convert to CIE 1931 xy coordinates and brightness, clamped to Hue Gamut C
-    pub fn to_xy_brightness(self, gamut: HueGamut) -> HueXYBrightness {
-        rgb_to_xy_brightness(self.r, self.g, self.b, gamut)
-    }
-
-    /// Converts CIE 1931 xy + brightness to 16-bit integers for HueStream
-    pub fn to_xy_u16(self, gamut: HueGamut) -> (u16, u16, u16) {
-        let xy = self.to_xy_brightness(gamut);
-        (
-            (xy.x * 65535.0).clamp(0.0, 65535.0).round() as u16,
-            (xy.y * 65535.0).clamp(0.0, 65535.0).round() as u16,
-            (xy.brightness * 65535.0).clamp(0.0, 65535.0).round() as u16,
-        )
-    }
-
     pub fn scale(self, multiplier: f32) -> Self {
         Self::new(
             (self.r as f32 * multiplier).clamp(0.0, 255.0) as u8,
@@ -110,6 +95,29 @@ impl FloatColor {
             self.g.round().clamp(0.0, 255.0) as u8,
             self.b.round().clamp(0.0, 255.0) as u8,
         )
+    }
+
+    /// Hue Entertainment RGB without rounding to 8-bit steps. Light that would round to
+    /// zero is off, so a fade to black finishes instead of leaving a faint glow.
+    pub fn to_u16(self) -> (u16, u16, u16) {
+        if self.to_rgb() == RgbColor::new(0, 0, 0) {
+            return (0, 0, 0);
+        }
+        let encode = |level: f32| (level * 257.0).round().clamp(0.0, 65535.0) as u16;
+        (encode(self.r), encode(self.g), encode(self.b))
+    }
+
+    /// CIE 1931 xy and brightness for Hue Entertainment, clamped to the lamp gamut.
+    pub fn to_xy_u16(self, gamut: HueGamut) -> (u16, u16, u16) {
+        let lit = if self.to_rgb() == RgbColor::new(0, 0, 0) {
+            FloatColor::default()
+        } else {
+            self
+        };
+        let level = |value: f32| f64::from(value.clamp(0.0, 255.0));
+        let xy = rgb_to_xy_brightness(level(lit.r), level(lit.g), level(lit.b), gamut);
+        let encode = |value: f64| (value * 65535.0).clamp(0.0, 65535.0).round() as u16;
+        (encode(xy.x), encode(xy.y), encode(xy.brightness))
     }
 
     pub fn luminance(self) -> f32 {
@@ -212,6 +220,7 @@ pub struct ColorProcessor {
     spatial_blend: f32,
     room_response: bool,
     dark_tint_filter: f32,
+    adaptive_response: f32,
 }
 
 impl ColorProcessor {
@@ -234,6 +243,7 @@ impl ColorProcessor {
             spatial_blend: 0.0,
             room_response: false,
             dark_tint_filter: 0.0,
+            adaptive_response: 0.0,
         }
     }
 
@@ -324,6 +334,10 @@ impl ColorProcessor {
         self.dark_tint_filter = strength.clamp(0.0, 2.0);
     }
 
+    pub fn set_adaptive_response(&mut self, strength: f32) {
+        self.adaptive_response = strength.clamp(0.0, 1.0);
+    }
+
     pub fn set_max_color_step(&mut self, step: u8) {
         self.max_color_step = step.max(1);
     }
@@ -384,14 +398,23 @@ impl ColorProcessor {
         if self.strict_blackout && target == FloatColor::default() {
             return target;
         }
+        // Room lights keep their own gentler response.
+        let urgency = if self.room_response {
+            0.0
+        } else {
+            response::urgency(current, target, self.adaptive_response)
+        };
         let alpha = if is_scene_cut {
             1.0
         } else if target.luminance() < current.luminance() {
-            elapsed_alpha(self.fall, elapsed)
+            elapsed_alpha(response::alpha(self.fall, urgency), elapsed)
         } else {
-            elapsed_alpha(self.rise, elapsed)
+            elapsed_alpha(response::alpha(self.rise, urgency), elapsed)
         };
-        let max_step = self.max_color_step as f32 * elapsed.as_secs_f32() * 30.0;
+        let max_step = self.max_color_step as f32
+            * response::step_scale(urgency)
+            * elapsed.as_secs_f32()
+            * 30.0;
         let next = if self.room_response && !is_scene_cut {
             let brightness = |c: FloatColor| c.r.max(c.g).max(c.b);
             let from = brightness(current);
@@ -453,6 +476,7 @@ impl Default for ActiveRect {
 pub struct ZoneSampler {
     zones: Vec<LightZone>,
     smoothed_colors: Vec<FloatColor>,
+    fine_colors: Vec<(u8, FloatColor)>,
     processor: ColorProcessor,
     black_frame: super::black_frame::BlackFrameGuard,
     letterbox_detection: bool,
@@ -480,6 +504,7 @@ impl ZoneSampler {
         Self {
             zones,
             smoothed_colors: vec![FloatColor::default(); len],
+            fine_colors: Vec::new(),
             processor: ColorProcessor::new(
                 smoothing_factor,
                 hdr_tone_mapping,
@@ -553,6 +578,10 @@ impl ZoneSampler {
 
     pub fn set_dark_tint_filter(&mut self, strength: f32) {
         self.processor.set_dark_tint_filter(strength);
+    }
+
+    pub fn set_adaptive_response(&mut self, strength: f32) {
+        self.processor.set_adaptive_response(strength);
     }
 
     pub fn set_max_color_step(&mut self, step: u8) {
@@ -894,16 +923,22 @@ impl ZoneSampler {
         }
     }
 
-    fn output_colors(&self, mut results: Vec<FloatColor>) -> Vec<(u8, RgbColor)> {
+    fn output_colors(&mut self, mut results: Vec<FloatColor>) -> Vec<(u8, RgbColor)> {
         self.processor.blend_spatial(&mut results, |i| {
             let z = &self.zones[i];
             ((z.x_min + z.x_max) * 0.5, (z.y_min + z.y_max) * 0.5)
         });
-        self.zones
+        let channels = self.zones.iter().map(|zone| zone.channel_id);
+        self.fine_colors = channels.zip(results).collect();
+        self.fine_colors
             .iter()
-            .zip(results)
-            .map(|(z, c)| (z.channel_id, c.to_rgb()))
+            .map(|(channel, color)| (*channel, color.to_rgb()))
             .collect()
+    }
+
+    /// The latest sampled colours before rounding to 8-bit, for Hue output.
+    pub fn fine_colors(&self) -> &[(u8, FloatColor)] {
+        &self.fine_colors
     }
 
     #[allow(dead_code)]
@@ -1555,5 +1590,17 @@ mod tests {
             FloatColor::new(-10.0, 300.0, f32::NAN).to_rgb(),
             RgbColor::new(0, 255, 0)
         );
+    }
+
+    #[test]
+    fn hue_output_keeps_fractional_levels_and_still_reaches_black() {
+        let dim = |level: f32| FloatColor::new(level, level, level).to_u16().1;
+        assert!(dim(10.0) < dim(10.25) && dim(10.25) < dim(10.5));
+        assert_eq!(dim(255.0), 65535);
+        assert_eq!(dim(0.49), 0);
+        for level in [1, 10, 128, 254] {
+            let color = RgbColor::new(level, level, level);
+            assert_eq!(FloatColor::from(color).to_u16(), color.to_u16());
+        }
     }
 }

@@ -3,6 +3,7 @@ pub(crate) mod black_frame;
 pub mod edge;
 pub mod gamut;
 pub mod near_black;
+pub mod response;
 pub(crate) mod sampling;
 pub mod zones;
 

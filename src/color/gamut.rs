@@ -126,11 +126,11 @@ fn distance_squared(a: Point, b: Point) -> f64 {
     dx * dx + dy * dy
 }
 
-/// Converts sRGB (0..255) to CIE 1931 xy coordinates and brightness, clamped to Hue Gamut C.
-pub fn rgb_to_xy_brightness(r: u8, g: u8, b: u8, gamut: HueGamut) -> HueXYBrightness {
-    let r_norm = r as f64 / 255.0;
-    let g_norm = g as f64 / 255.0;
-    let b_norm = b as f64 / 255.0;
+/// Converts encoded sRGB levels (0..255, fractions allowed) to CIE 1931 xy coordinates and brightness, clamped to Hue Gamut C.
+pub fn rgb_to_xy_brightness(r: f64, g: f64, b: f64, gamut: HueGamut) -> HueXYBrightness {
+    let r_norm = r / 255.0;
+    let g_norm = g / 255.0;
+    let b_norm = b / 255.0;
 
     // Decode sRGB without changing the Hue-specific XYZ matrix below.
     let linear = palette::Srgb::new(r_norm, g_norm, b_norm).into_linear();
@@ -179,7 +179,7 @@ mod tests {
                 (10, 11, 12),
                 (128, 64, 200),
             ] {
-                let output = rgb_to_xy_brightness(r, g, b, gamut);
+                let output = rgb_to_xy_brightness(r.into(), g.into(), b.into(), gamut);
                 for value in [output.x, output.y, output.brightness] {
                     assert!(value.is_finite() && (0.0..=1.0).contains(&value));
                 }

@@ -378,6 +378,9 @@ fn frame_average(data: &[u8], width: u32, height: u32, is_bgra: bool) -> RgbColo
     )
 }
 
+/// Smallest 16-bit Hue change worth sending: a quarter of an 8-bit step, so dim fades stay smooth.
+const MIN_HUE_CHANGE: i32 = 64;
+
 /// Suppresses duplicate transport frames while retaining a 2 Hz keepalive.
 fn colors_changed(previous: &[RgbColor], current: &[RgbColor]) -> bool {
     previous.len() != current.len()
@@ -569,6 +572,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         sampler.set_gamma(config.gamma);
         sampler.set_max_color_step(config.max_color_step);
         sampler.set_dark_tint_filter(config.dark_tint_filter);
+        sampler.set_adaptive_response(config.adaptive_response);
     }
 
     let mut hue_packet_builder = if hue_active {
@@ -614,6 +618,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         sampler.set_gamma(config.gamma);
         sampler.set_max_color_step(config.max_color_step);
         sampler.set_dark_tint_filter(config.dark_tint_filter);
+        sampler.set_adaptive_response(config.adaptive_response);
     }
 
     // 3. Initialize capture
@@ -679,6 +684,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         gamma: config.gamma,
         noise_gate_threshold: config.noise_gate_threshold,
         dark_tint_filter: config.dark_tint_filter,
+        adaptive_response: config.adaptive_response,
         smoothing_factor: config.smoothing_factor,
         rise_smoothing_factor: config.rise_smoothing_factor,
         fall_smoothing_factor: config.fall_smoothing_factor,
@@ -1163,6 +1169,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 s.set_noise_gate_threshold(live_st.noise_gate_threshold);
                 s.set_max_color_step(live_st.max_color_step);
                 s.set_dark_tint_filter(live_st.dark_tint_filter);
+                s.set_adaptive_response(live_st.adaptive_response);
             }
             if let Some(ref mut ns) = nanoleaf_sampler {
                 ns.set_temporal_response(
@@ -1182,6 +1189,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 ns.set_noise_gate_threshold(live_st.noise_gate_threshold);
                 ns.set_max_color_step(live_st.max_color_step);
                 ns.set_dark_tint_filter(live_st.dark_tint_filter);
+                ns.set_adaptive_response(live_st.adaptive_response);
                 ns.set_alignment(live_st.nanoleaf_alignment);
             }
             info!(
@@ -1213,6 +1221,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 save_cfg.gamma = live_st.gamma;
                 save_cfg.noise_gate_threshold = live_st.noise_gate_threshold;
                 save_cfg.dark_tint_filter = live_st.dark_tint_filter;
+                save_cfg.adaptive_response = live_st.adaptive_response;
                 save_cfg.smoothing_factor = live_st.smoothing_factor;
                 save_cfg.rise_smoothing_factor = live_st.rise_smoothing_factor;
                 save_cfg.fall_smoothing_factor = live_st.fall_smoothing_factor;
@@ -1300,6 +1309,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                         sampler.set_gamma(live_st.gamma);
                         sampler.set_max_color_step(live_st.max_color_step);
                         sampler.set_dark_tint_filter(live_st.dark_tint_filter);
+                        sampler.set_adaptive_response(live_st.adaptive_response);
                     }
                     if configuration_changed {
                         hue_status.request(None);
@@ -1629,24 +1639,28 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             }
 
                             let calibration = calibration_pattern(&shared_state);
-                            let sampled_zones = calibration
-                                .map(|pattern| calibration_zone_colors(pattern, &config.zones))
-                                .unwrap_or(sampled_zones);
-                            let channels: Vec<(u8, (u16, u16, u16))> = sampled_zones
-                                .iter()
-                                .map(|(channel_id, color)| {
-                                    let scaled = if calibration.is_some() {
-                                        *color
-                                    } else {
-                                        color.scale(current_hue_brightness)
-                                    };
-                                    if calibration.is_none() && current_use_xy {
-                                        (*channel_id, scaled.to_xy_u16(color::HueGamut::GamutC))
-                                    } else {
-                                        (*channel_id, scaled.to_u16())
-                                    }
-                                })
-                                .collect();
+                            let calibration_colors = calibration
+                                .map(|pattern| calibration_zone_colors(pattern, &config.zones));
+                            let channels: Vec<(u8, (u16, u16, u16))> = match &calibration_colors {
+                                Some(colors) => colors
+                                    .iter()
+                                    .map(|(channel_id, color)| (*channel_id, color.to_u16()))
+                                    .collect(),
+                                None => sampler
+                                    .fine_colors()
+                                    .iter()
+                                    .map(|(channel_id, color)| {
+                                        let scaled = color.scale(current_hue_brightness);
+                                        let encoded = if current_use_xy {
+                                            scaled.to_xy_u16(color::HueGamut::GamutC)
+                                        } else {
+                                            scaled.to_u16()
+                                        };
+                                        (*channel_id, encoded)
+                                    })
+                                    .collect(),
+                            };
+                            let sampled_zones = calibration_colors.unwrap_or(sampled_zones);
 
                             // Share live sampled Hue colors with Web UI
                             *shared_state.live_hue_colors.write().unwrap() = sampled_zones;
@@ -1658,9 +1672,9 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                                 last_channels.iter().zip(&channels).all(
                                     |((left_id, (a1, a2, a3)), (right_id, (b1, b2, b3)))| {
                                         left_id == right_id
-                                            && (*a1 as i32 - *b1 as i32).abs() < 350
-                                            && (*a2 as i32 - *b2 as i32).abs() < 350
-                                            && (*a3 as i32 - *b3 as i32).abs() < 350
+                                            && (*a1 as i32 - *b1 as i32).abs() < MIN_HUE_CHANGE
+                                            && (*a2 as i32 - *b2 as i32).abs() < MIN_HUE_CHANGE
+                                            && (*a3 as i32 - *b3 as i32).abs() < MIN_HUE_CHANGE
                                     },
                                 )
                             } else {
