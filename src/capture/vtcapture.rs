@@ -2,7 +2,9 @@ use anyhow::{anyhow, Context, Result};
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
-use std::time::Instant;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 use super::{CaptureError, CapturedFrame, NativeCaptureError, ScreenCapture};
@@ -145,6 +147,34 @@ fn central_nv12_stats(
     })
 }
 
+/// Runs `work` on its own thread and stops waiting for it after `limit`.
+fn finishes_within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (done, finished) = mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("vt-release".into())
+        .spawn(move || {
+            work();
+            let _ = done.send(());
+        });
+    spawned.is_ok() && finished.recv_timeout(limit).is_ok()
+}
+
+/// LG's release joins an internal thread that occasionally misses its wake-up and never exits.
+/// The capture device is already closed by then, so abandon that thread rather than hang.
+unsafe fn release_driver(release: FnVtCaptureRelease, driver: *mut c_void) {
+    const LIMIT: Duration = Duration::from_secs(2);
+    // An extra reference keeps the library mapped for as long as the vendor call runs.
+    let library = Library::new(LIBVTCAPTURE_PATH);
+    let driver = driver as usize;
+    let released = finishes_within(LIMIT, move || {
+        release(driver as *mut c_void);
+        drop(library);
+    });
+    if !released {
+        warn!("webOS capture driver did not finish releasing; continuing without it");
+    }
+}
+
 impl VtCapture {
     pub fn enable_raw_stats(&mut self) {
         self.raw_stats_enabled = true;
@@ -246,7 +276,7 @@ impl VtCapture {
                 "vtCapture_init returned"
             );
             if ret_init != 0 {
-                fn_release(driver);
+                release_driver(*fn_release, driver);
                 if ret_init == 11 {
                     error!(
                         "[-] vtCapture_init returned error 11 (EAGAIN/EBUSY): /dev/video* hardware scaler is busy! Another capture process (e.g. lg-hue-sync.service, PicCap) is already running. Stop it with: systemctl stop lg-hue-sync"
@@ -263,7 +293,7 @@ impl VtCapture {
             let client_str = match CStr::from_bytes_until_nul(&client_id) {
                 Ok(value) => value.to_string_lossy(),
                 Err(_) => {
-                    fn_release(driver);
+                    release_driver(*fn_release, driver);
                     return Err(anyhow!("vtCapture_init returned an unterminated client ID"));
                 }
             };
@@ -303,7 +333,7 @@ impl VtCapture {
 
             if !preprocessed {
                 fn_finalize(driver, client_ptr);
-                fn_release(driver);
+                release_driver(*fn_release, driver);
                 return Err(anyhow!(
                     "vtCapture_preprocess failed across all dump modes (last code: {})",
                     last_code
@@ -342,7 +372,7 @@ impl VtCapture {
                 Ok((_, _, size)) => size,
                 Err(error) => {
                     fn_finalize(driver, client_ptr);
-                    fn_release(driver);
+                    release_driver(*fn_release, driver);
                     return Err(error);
                 }
             };
@@ -364,7 +394,7 @@ impl VtCapture {
                 fn_stop(driver, client_ptr);
                 fn_postprocess(driver, client_ptr);
                 fn_finalize(driver, client_ptr);
-                fn_release(driver);
+                release_driver(*fn_release, driver);
                 return Err(anyhow!("vtCapture_process failed with code {}", ret_proc));
             }
 
@@ -624,7 +654,7 @@ impl Drop for VtCapture {
                     (self.fn_postprocess)(self.driver, client_ptr);
                     (self.fn_finalize)(self.driver, client_ptr);
                 }
-                (self.fn_release)(self.driver);
+                release_driver(self.fn_release, self.driver);
                 self.driver = std::ptr::null_mut();
                 info!(
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -638,6 +668,17 @@ impl Drop for VtCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_vendor_release_does_not_block_sync() {
+        assert!(finishes_within(Duration::from_secs(5), || {}));
+        let started = Instant::now();
+        let (_never, wait) = mpsc::channel::<()>();
+        assert!(!finishes_within(Duration::from_millis(50), move || {
+            let _ = wait.recv();
+        }));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn test_vtcapture_struct_sizes() {
