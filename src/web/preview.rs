@@ -224,6 +224,7 @@ pub fn render(frame: &PreviewFrame, settings: &LiveSettings) -> Result<PreviewFr
         settings.noise_gate_threshold,
     );
     processor.set_gamma(settings.gamma);
+    processor.set_dark_tint_filter(settings.dark_tint_filter);
     let mut output = frame.clone();
     for pixel in output.rgb.as_chunks_mut::<3>().0 {
         let color = FloatColor::new(pixel[0].into(), pixel[1].into(), pixel[2].into());

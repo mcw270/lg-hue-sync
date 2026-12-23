@@ -1,6 +1,7 @@
 use crate::color::active_image::ActiveImageTracker;
 use crate::color::edge::EdgeRegion;
 use crate::color::gamut::{rgb_to_xy_brightness, HueGamut, HueXYBrightness};
+use crate::color::near_black;
 use crate::color::sampling::RegionSample;
 use crate::config::{apply_light_mapping, LightMapping, LightZone};
 use palette::{FromColor, Hsv, Mix, Srgb};
@@ -210,6 +211,7 @@ pub struct ColorProcessor {
     strict_blackout: bool,
     spatial_blend: f32,
     room_response: bool,
+    dark_tint_filter: f32,
 }
 
 impl ColorProcessor {
@@ -231,6 +233,7 @@ impl ColorProcessor {
             strict_blackout: false,
             spatial_blend: 0.0,
             room_response: false,
+            dark_tint_filter: 0.0,
         }
     }
 
@@ -317,6 +320,10 @@ impl ColorProcessor {
         self.noise_gate_threshold = threshold.clamp(0.0, 0.1);
     }
 
+    pub fn set_dark_tint_filter(&mut self, strength: f32) {
+        self.dark_tint_filter = strength.clamp(0.0, 2.0);
+    }
+
     pub fn set_max_color_step(&mut self, step: u8) {
         self.max_color_step = step.max(1);
     }
@@ -326,7 +333,8 @@ impl ColorProcessor {
         self.transform_with_gate(target, self.noise_gate_threshold)
     }
 
-    fn transform_with_gate(&self, mut target: FloatColor, threshold: f32) -> FloatColor {
+    fn transform_with_gate(&self, target: FloatColor, threshold: f32) -> FloatColor {
+        let mut target = near_black::neutralize(target, self.dark_tint_filter);
         if threshold > 0.0 {
             target = target.apply_noise_gate(threshold);
         }
@@ -541,6 +549,10 @@ impl ZoneSampler {
 
     pub fn set_noise_gate_threshold(&mut self, threshold: f32) {
         self.processor.set_noise_gate_threshold(threshold);
+    }
+
+    pub fn set_dark_tint_filter(&mut self, strength: f32) {
+        self.processor.set_dark_tint_filter(strength);
     }
 
     pub fn set_max_color_step(&mut self, step: u8) {

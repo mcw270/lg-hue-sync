@@ -78,6 +78,10 @@ pub struct LiveSettings {
     pub gamma: f32,
     #[schema(minimum = 0, maximum = 0.06)]
     pub noise_gate_threshold: f32,
+    /// Fades out faint colour just above black, 0 (off) to 2.
+    #[serde(default = "crate::config::default_dark_tint_filter")]
+    #[schema(minimum = 0, maximum = 2, default = 1.0)]
+    pub dark_tint_filter: f32,
     #[serde(default = "default_smoothing_factor")]
     #[schema(minimum = 0.05, maximum = 1, default = 0.35)]
     pub smoothing_factor: f32,
@@ -160,6 +164,7 @@ impl LiveSettings {
             ("edge_width", self.edge_width, 0.05, 0.25),
             ("gamma", self.gamma, 0.5, 2.0),
             ("noise_gate_threshold", self.noise_gate_threshold, 0.0, 0.06),
+            ("dark_tint_filter", self.dark_tint_filter, 0.0, 2.0),
             ("smoothing_factor", self.smoothing_factor, 0.05, 1.0),
             (
                 "rise_smoothing_factor",
@@ -2067,6 +2072,7 @@ mod tests {
             edge_width: crate::config::default_edge_width(),
             gamma: 1.0,
             noise_gate_threshold: 0.02,
+            dark_tint_filter: crate::config::default_dark_tint_filter(),
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,

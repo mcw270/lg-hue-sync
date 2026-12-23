@@ -514,6 +514,10 @@ impl NanoleafPerimeterSampler {
         self.processor.set_gamma(gamma);
     }
 
+    pub fn set_dark_tint_filter(&mut self, strength: f32) {
+        self.processor.set_dark_tint_filter(strength);
+    }
+
     pub fn set_max_color_step(&mut self, step: u8) {
         self.processor.set_max_color_step(step);
     }

@@ -148,6 +148,10 @@ pub fn default_depth_influence() -> f32 {
     0.5
 }
 
+pub fn default_dark_tint_filter() -> f32 {
+    crate::color::near_black::DEFAULT_DARK_TINT_FILTER
+}
+
 pub fn default_edge_width() -> f32 {
     0.12
 }
@@ -321,6 +325,9 @@ pub struct Config {
     pub gamma: f32,
     #[serde(default = "default_noise_gate")]
     pub noise_gate_threshold: f32,
+    /// Fades out faint colour just above black, 0 (off) to 2.
+    #[serde(default = "default_dark_tint_filter")]
+    pub dark_tint_filter: f32,
     #[serde(default = "default_smoothing_factor")]
     pub smoothing_factor: f32,
     #[serde(default = "default_smoothing_factor")]
@@ -553,6 +560,7 @@ impl Config {
             edge_width: default_edge_width(),
             gamma: default_gamma(),
             noise_gate_threshold: 0.02,
+            dark_tint_filter: default_dark_tint_filter(),
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,
