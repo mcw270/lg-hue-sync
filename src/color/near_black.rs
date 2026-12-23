@@ -23,6 +23,10 @@ const GREEN_LEAD: (f32, f32) = (-1.0, 1.0);
 const LIT_PICTURE: (f32, f32) = (2.0, 10.0);
 /// Multiple of the glow level at which a region needs no lift.
 const GLOW_REACH: f32 = 3.0;
+/// Squared screen distance at which a region's influence on another has clearly faded.
+const NEARBY: f32 = 0.02;
+/// Extra lift for a fully saturated glow, which uses fewer emitters than white.
+const SATURATED_LIFT: f32 = 0.5;
 const WHITE: FloatColor = FloatColor {
     r: 1.0,
     g: 1.0,
@@ -47,7 +51,7 @@ pub(crate) fn neutralize(
     color.lerp(replacement, darkness * weakness * error_likeness(color))
 }
 
-/// What the rest of the picture offers a region too dark to have a colour of its own.
+/// What the picture around a region offers a region too dark to have a colour of its own.
 #[derive(Clone, Copy)]
 pub(crate) struct Surroundings {
     tint: FloatColor,
@@ -65,24 +69,29 @@ impl Default for Surroundings {
 }
 
 impl Surroundings {
-    pub fn of(highlights: impl Iterator<Item = FloatColor>) -> Self {
-        let (mut sum, mut peak) = (FloatColor::default(), 0.0_f32);
-        for color in highlights {
+    /// `regions` gives each region's mean, highlight and distance on screen.
+    pub fn of(regions: impl Iterator<Item = (FloatColor, FloatColor, f32)>) -> Self {
+        let (mut nearby, mut evidence, mut peak) = (FloatColor::default(), 0.0_f32, 0.0_f32);
+        for (mean, highlight, distance) in regions {
+            // The mean shows what fills a region; its highlight may be a sliver of sky.
+            let color = highlight.lerp(mean, trust(mean));
             // Regions that may only show capture error must not dilute the others' colour.
-            let color_part = color.scale(trust(color));
-            sum = FloatColor::new(
-                sum.r + color_part.r,
-                sum.g + color_part.g,
-                sum.b + color_part.b,
-            );
-            peak = peak.max(brightest(color));
+            let trust = trust(color);
+            let part = color.scale(trust * nearness(distance));
+            nearby = FloatColor::new(nearby.r + part.r, nearby.g + part.g, nearby.b + part.b);
+            evidence += brightest(color) * trust;
+            peak = peak.max(brightest(highlight));
         }
-        let evidence = smoothstep(LIT_PICTURE, brightest(sum));
         Self {
-            tint: WHITE.lerp(full_brightness(sum), evidence),
+            tint: WHITE.lerp(full_brightness(nearby), smoothstep(LIT_PICTURE, evidence)),
             light: smoothstep(LIT_PICTURE, peak),
         }
     }
+}
+
+/// Steep enough that a dim neighbour outweighs a bright sky across the screen.
+fn nearness(distance: f32) -> f32 {
+    (NEARBY / (distance * distance + NEARBY)).powi(2) * 1000.0
 }
 
 fn full_brightness(color: FloatColor) -> FloatColor {
@@ -95,8 +104,8 @@ fn trust(color: FloatColor) -> f32 {
     1.0 - weakness * error_likeness(color)
 }
 
-/// Lift dark regions to a faint glow in the colour of their highlights, or else of the rest
-/// of the picture, so one light does not switch off and on while the others stay lit.
+/// Lift dark regions to a faint glow in the colour of their highlights, or else of the
+/// nearest part of the picture, so one light does not switch off and on while the others stay lit.
 /// Brighter light is unchanged.
 pub(crate) fn keep_glow(
     color: FloatColor,
@@ -111,8 +120,7 @@ pub(crate) fn keep_glow(
     let own_colour = trust(highlight);
     let own_tint = full_brightness(highlight);
     let tint = surroundings.tint.lerp(own_tint, own_colour);
-    // A saturated colour uses fewer emitters, so give it up to twice the level of white.
-    let level = glow * 255.0 * (1.0 + own_colour * spread(tint));
+    let level = glow * 255.0 * (1.0 + SATURATED_LIFT * spread(tint));
     // Fade the lift out slowly: a fixed floor would show every dark area as equally bright.
     let missing = (1.0 - brightest(color) / (level * GLOW_REACH)).max(0.0);
     let lift = tint.scale(level * missing);

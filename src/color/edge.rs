@@ -48,6 +48,14 @@ pub struct EdgeRegion {
 }
 
 impl EdgeRegion {
+    /// Gap between two regions in screen fractions, 0 where they touch.
+    fn distance(&self, other: &Self) -> f32 {
+        let gap = |a: (f32, f32), b: (f32, f32)| (a.0 - b.1).max(b.0 - a.1).max(0.0);
+        let x = gap((self.x_min, self.x_max), (other.x_min, other.x_max));
+        let y = gap((self.y_min, self.y_max), (other.y_min, other.y_max));
+        x.hypot(y)
+    }
+
     /// `from..to` runs clockwise along the edge.
     fn new(edge: ScreenEdge, from: f32, to: f32, width: f32) -> Self {
         let (x_min, x_max, y_min, y_max) = match edge {
@@ -197,6 +205,16 @@ pub(super) fn regions_between(start: f32, end: f32, width: f32) -> Vec<EdgeRegio
         corner += 1.0;
     }
     regions
+}
+
+/// Shortest gap on screen between the parts of the picture two zones follow.
+pub(super) fn distance(a: &LightZone, b: &LightZone) -> f32 {
+    let pairs = a
+        .edge_regions
+        .iter()
+        .flat_map(|from| b.edge_regions.iter().map(|to| from.distance(to)));
+    // Zones without edge regions have no order along the screen edge; treat them alike.
+    pairs.reduce(f32::min).unwrap_or(0.0)
 }
 
 #[cfg(test)]

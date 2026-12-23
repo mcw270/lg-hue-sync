@@ -73,7 +73,8 @@ fn segments_where(
 #[cfg(test)]
 mod tests {
     use crate::color::edge::tests::{edge_mapping, frame, gradient, sample};
-    use crate::config::LightZone;
+    use crate::color::ZoneSampler;
+    use crate::config::{apply_light_mapping, LightZone};
 
     /// Channels as the Bridge reports them: (device, segment) in channel order.
     fn installed_layout() -> Vec<LightZone> {
@@ -101,6 +102,32 @@ mod tests {
                 zone
             })
             .collect()
+    }
+
+    /// Sunset over blue hills behind black trees; colours as captured from the TV.
+    #[test]
+    fn black_trees_under_blue_hills_do_not_glow_like_the_sky() {
+        let mut zones = installed_layout();
+        apply_light_mapping(&mut zones, edge_mapping());
+        let mut sampler = ZoneSampler::new(zones, 1.0, false, false, 1.0, 0.02);
+        sampler.set_max_color_step(255);
+        sampler.set_dark_tint_filter(1.0);
+        sampler.set_dark_glow(0.06);
+        let picture: Vec<u8> = (0..180 * 320)
+            .flat_map(|pixel| match (pixel % 320, pixel / 320) {
+                (..160, ..28) | (160.., ..50) => [70, 56, 38, 255],
+                (_, ..90) => [16, 21, 24, 255],
+                (160.., ..130) => [0, 9, 13, 255],
+                _ => [0, 4, 2, 255],
+            })
+            .collect();
+        let (colors, _) = sampler.sample_frame(&picture, 320, 180, false);
+        let hills = colors[1].1;
+        for channel in [2, 3, 4, 5] {
+            let trees = colors[channel].1;
+            assert!(trees.b > trees.r, "channel {channel}: {trees:?}");
+            assert!(hills.b <= trees.b + 8, "{hills:?} {trees:?}");
+        }
     }
 
     /// Picture spots next to each colour block in the photo of the lights.

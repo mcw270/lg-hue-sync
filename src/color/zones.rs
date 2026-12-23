@@ -2,7 +2,7 @@ use crate::color::active_image::ActiveImageTracker;
 use crate::color::edge::EdgeRegion;
 use crate::color::gamut::{rgb_to_xy_brightness, HueGamut};
 use crate::color::sampling::RegionSample;
-use crate::color::{near_black, overlay, response};
+use crate::color::{edge, near_black, overlay, response};
 use crate::config::{apply_light_mapping, LightMapping, LightZone};
 use palette::{FromColor, Hsv, Mix, Srgb};
 
@@ -894,15 +894,27 @@ impl ZoneSampler {
             samples.push((room, region.finish()));
         }
 
-        let highlights = samples.iter().map(|(_, (_, highlight, _))| *highlight);
-        self.processor.surroundings = near_black::Surroundings::of(highlights);
+        let colors: Vec<_> = samples
+            .iter()
+            .map(|(_, sample)| (sample.0, sample.1))
+            .collect();
         for (i, (room, (mean_color, highlight, max_luma))) in samples.into_iter().enumerate() {
             let current = self.smoothed_colors[i];
-            let processor = if room {
+            let mut processor = if room {
                 self.processor.for_room()
             } else {
                 self.processor.clone()
             };
+            let distances = self
+                .zones
+                .iter()
+                .map(|other| edge::distance(&self.zones[i], other));
+            processor.surroundings = near_black::Surroundings::of(
+                colors
+                    .iter()
+                    .zip(distances)
+                    .map(|((mean, highlight), distance)| (*mean, *highlight, distance)),
+            );
             let smoothed = processor.process(
                 mean_color,
                 highlight,
