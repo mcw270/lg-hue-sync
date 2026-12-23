@@ -222,6 +222,7 @@ pub struct ColorProcessor {
     dark_tint_filter: f32,
     adaptive_response: f32,
     dark_glow: f32,
+    surroundings: near_black::Surroundings,
 }
 
 impl ColorProcessor {
@@ -246,6 +247,7 @@ impl ColorProcessor {
             dark_tint_filter: 0.0,
             adaptive_response: 0.0,
             dark_glow: 0.0,
+            surroundings: Default::default(),
         }
     }
 
@@ -359,7 +361,8 @@ impl ColorProcessor {
         highlight: FloatColor,
         threshold: f32,
     ) -> FloatColor {
-        let mut target = near_black::neutralize(target, highlight, self.dark_tint_filter);
+        let mut target =
+            near_black::neutralize(target, highlight, self.surroundings, self.dark_tint_filter);
         if threshold > 0.0 {
             target = target.apply_noise_gate(threshold);
         }
@@ -407,7 +410,7 @@ impl ColorProcessor {
             };
         target = self.transform_with_gate(target, peak, threshold);
         if !self.room_response && !self.strict_blackout {
-            target = near_black::keep_glow(target, peak, self.dark_glow);
+            target = near_black::keep_glow(target, peak, self.surroundings, self.dark_glow);
         }
         if self.strict_blackout && target == FloatColor::default() {
             return target;
@@ -790,7 +793,8 @@ impl ZoneSampler {
         let act_y_min = self.active_rect.y_min;
         let act_y_range = (self.active_rect.y_max - act_y_min).max(0.1);
 
-        for (i, zone) in self.zones.iter().enumerate() {
+        let mut samples = Vec::with_capacity(self.zones.len());
+        for zone in &self.zones {
             // Remap normalized coordinates to the active viewport
             let room = zone.uses_room_sampling();
             let (center_x, center_y) = zone
@@ -887,8 +891,12 @@ impl ZoneSampler {
                 }
             }
 
-            let (mean_color, highlight, max_luma) = region.finish();
+            samples.push((room, region.finish()));
+        }
 
+        let highlights = samples.iter().map(|(_, (_, highlight, _))| *highlight);
+        self.processor.surroundings = near_black::Surroundings::of(highlights);
+        for (i, (room, (mean_color, highlight, max_luma))) in samples.into_iter().enumerate() {
             let current = self.smoothed_colors[i];
             let processor = if room {
                 self.processor.for_room()

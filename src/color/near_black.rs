@@ -2,7 +2,7 @@
 //!
 //! Captured dark pixels carry a chroma error of a code or two. Once red and blue clip at
 //! zero, that error is all that is left and reads as green. Colour fades out only where it
-//! is both dark and weak. A region's highlights are bright enough to trust, so when they
+//! is dark, weak and leaning green, and takes the tint of the rest of the picture. A region's highlights are bright enough to trust, so when they
 //! are clearly coloured the region keeps its colour, however dark it is on average.
 
 use super::zones::FloatColor;
@@ -17,8 +17,22 @@ const DARK_LUMINANCE: (f32, f32) = (0.06, 0.16);
 const WEAK_SPREAD: (f32, f32) = (6.0, 16.0);
 /// Component spread at which a highlight's colour starts to tint the glow, and fully does.
 const TRUSTED_SPREAD: (f32, f32) = (5.0, 12.0);
+/// Lead of green over red and blue that marks a weak colour as capture error.
+const GREEN_LEAD: (f32, f32) = (-1.0, 1.0);
+/// Brightest region highlight over which the glow fades in from a black picture.
+const LIT_PICTURE: (f32, f32) = (2.0, 10.0);
+const WHITE: FloatColor = FloatColor {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+};
 
-pub(crate) fn neutralize(color: FloatColor, highlight: FloatColor, strength: f32) -> FloatColor {
+pub(crate) fn neutralize(
+    color: FloatColor,
+    highlight: FloatColor,
+    surroundings: Surroundings,
+    strength: f32,
+) -> FloatColor {
     if strength <= 0.0 {
         return color;
     }
@@ -26,24 +40,85 @@ pub(crate) fn neutralize(color: FloatColor, highlight: FloatColor, strength: f32
     let spread = spread(color).max(spread(highlight));
     let darkness = 1.0 - smoothstep(DARK_LUMINANCE, luminance);
     let weakness = 1.0 - smoothstep(WEAK_SPREAD, spread / strength);
-    let grey = luminance * 255.0;
-    color.lerp(FloatColor::new(grey, grey, grey), darkness * weakness)
+    let tint = surroundings.tint;
+    let replacement = tint.scale(luminance / tint.luminance());
+    color.lerp(replacement, darkness * weakness * error_likeness(color))
 }
 
-/// Lift dark regions to a faint glow in the colour of their highlights, so one light does
-/// not switch off and on while the rest of the picture stays lit. Brighter light is unchanged.
-pub(crate) fn keep_glow(color: FloatColor, highlight: FloatColor, glow: f32) -> FloatColor {
-    let peak = brightest(highlight);
+/// What the rest of the picture offers a region too dark to have a colour of its own.
+#[derive(Clone, Copy)]
+pub(crate) struct Surroundings {
+    tint: FloatColor,
+    /// 0 when the whole picture is black, 1 once any part of it is clearly lit.
+    light: f32,
+}
+
+impl Default for Surroundings {
+    fn default() -> Self {
+        Self {
+            tint: WHITE,
+            light: 1.0,
+        }
+    }
+}
+
+impl Surroundings {
+    pub fn of(highlights: impl Iterator<Item = FloatColor>) -> Self {
+        let (mut sum, mut peak) = (FloatColor::default(), 0.0_f32);
+        for color in highlights {
+            // Regions that may only show capture error must not dilute the others' colour.
+            let color_part = color.scale(trust(color));
+            sum = FloatColor::new(
+                sum.r + color_part.r,
+                sum.g + color_part.g,
+                sum.b + color_part.b,
+            );
+            peak = peak.max(brightest(color));
+        }
+        let evidence = smoothstep(LIT_PICTURE, brightest(sum));
+        Self {
+            tint: WHITE.lerp(full_brightness(sum), evidence),
+            light: smoothstep(LIT_PICTURE, peak),
+        }
+    }
+}
+
+fn full_brightness(color: FloatColor) -> FloatColor {
+    color.scale(1.0 / brightest(color).max(1.0))
+}
+
+/// 0 where a colour may be nothing but capture error, 1 where it cannot be.
+fn trust(color: FloatColor) -> f32 {
+    let weakness = 1.0 - smoothstep(TRUSTED_SPREAD, spread(color));
+    1.0 - weakness * error_likeness(color)
+}
+
+/// Lift dark regions to a faint glow in the colour of their highlights, or else of the rest
+/// of the picture, so one light does not switch off and on while the others stay lit.
+/// Brighter light is unchanged.
+pub(crate) fn keep_glow(
+    color: FloatColor,
+    highlight: FloatColor,
+    surroundings: Surroundings,
+    glow: f32,
+) -> FloatColor {
+    let glow = glow * surroundings.light;
     if glow <= 0.0 {
         return color;
     }
-    let trust = smoothstep(TRUSTED_SPREAD, spread(highlight));
-    let tint = FloatColor::new(1.0, 1.0, 1.0).lerp(highlight.scale(1.0 / peak.max(1.0)), trust);
+    let tint = surroundings
+        .tint
+        .lerp(full_brightness(highlight), trust(highlight));
     // A saturated colour uses fewer emitters, so give it up to twice the level of white.
     let level = glow * 255.0 * (1.0 + spread(tint));
     let missing = (1.0 - brightest(color) / level).max(0.0);
     let lift = tint.scale(level * missing);
     FloatColor::new(color.r + lift.r, color.g + lift.g, color.b + lift.b)
+}
+
+/// 1 where green leads, as the capture error makes it; 0 for colours it cannot produce.
+fn error_likeness(color: FloatColor) -> f32 {
+    smoothstep(GREEN_LEAD, color.g - color.r.max(color.b))
 }
 
 fn brightest(color: FloatColor) -> f32 {
@@ -123,13 +198,81 @@ mod tests {
             sampler
         };
         for luma in 16..=24 {
-            let color = light(&mut glowing(), &captured(luma, MEASURED_OFFSET));
+            let dark = captured(luma, MEASURED_OFFSET);
+            let color = beside(&dark, [90, 90, 90])[0];
             assert!((14..=17).contains(&color.g), "luma {luma}: {color:?}");
         }
         assert_eq!(
             light(&mut glowing(), &solid(120, 90, 60)),
             RgbColor::new(120, 90, 60)
         );
+    }
+
+    /// Lights for the left half of `dark` and for a right half filled with `lit`.
+    fn beside(dark: &[u8], lit: [u8; 3]) -> Vec<RgbColor> {
+        let half = |id: u8, x_min: f32| {
+            let mut zone = LightZone::from_3d_position(id, "Half", [0.0, 1.0, 0.0]);
+            (zone.x_min, zone.x_max, zone.y_min, zone.y_max) = (x_min, x_min + 0.5, 0.0, 1.0);
+            zone
+        };
+        let mut sampler = ZoneSampler::new(
+            vec![half(0, 0.0), half(1, 0.5)],
+            1.0,
+            false,
+            false,
+            1.0,
+            0.02,
+        );
+        sampler.set_max_color_step(255);
+        sampler.set_dark_tint_filter(1.0);
+        sampler.set_dark_glow(0.06);
+        let mut data = dark.to_vec();
+        for (index, pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if index % SIZE as usize >= SIZE as usize / 2 {
+                pixel[..3].copy_from_slice(&lit);
+            }
+        }
+        let (colors, _) = sampler.sample_frame(&data, SIZE, SIZE, false);
+        colors.into_iter().map(|(_, color)| color).collect()
+    }
+
+    #[test]
+    fn a_dark_region_takes_its_tint_from_the_rest_of_the_picture() {
+        let dark = captured(18, MEASURED_OFFSET);
+        let amber = beside(&dark, [120, 70, 20])[0];
+        assert!(amber.r > amber.g && amber.g > amber.b * 2, "{amber:?}");
+        let blue = beside(&dark, [20, 40, 120])[0];
+        assert!(blue.b > blue.r * 2, "{blue:?}");
+    }
+
+    /// Values from a paused film frame whose tan wall lit the lights white.
+    #[test]
+    fn weak_warm_colours_in_a_dark_picture_survive() {
+        for (r, g, b) in [(20, 18, 11), (15, 14, 9), (18, 16, 10)] {
+            assert_eq!(
+                light(&mut sampler(1.0, 0.02), &solid(r, g, b)),
+                RgbColor::new(r, g, b)
+            );
+        }
+    }
+
+    #[test]
+    fn a_weak_green_cast_becomes_the_tint_of_the_picture_not_white() {
+        let cast = beside(&solid(16, 18, 14), [60, 45, 28])[0];
+        assert!(cast.r > cast.b + 4 && cast.r >= cast.g, "{cast:?}");
+        let black = beside(&captured(17, MEASURED_OFFSET), [25, 21, 15])[0];
+        assert!(black.r > black.b + 4, "{black:?}");
+        let neutral = beside(&solid(16, 18, 14), [60, 60, 60])[0];
+        assert!(neutral.r.abs_diff(neutral.b) <= 1, "{neutral:?}");
+    }
+
+    #[test]
+    fn a_black_picture_with_a_stray_pixel_does_not_glow_white() {
+        let mut sampler = sampler(1.0, 0.02);
+        sampler.set_dark_glow(0.06);
+        let mut data = solid(0, 0, 0);
+        data[..3].copy_from_slice(&[40, 40, 40]);
+        assert_eq!(light(&mut sampler, &data), RgbColor::new(0, 0, 0));
     }
 
     /// Black, with a quarter of the columns lit in `color`.
