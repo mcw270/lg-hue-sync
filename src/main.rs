@@ -30,7 +30,7 @@ use capture::{
     RecoveryAction, ScreenCapture, VtCapture,
 };
 use color::{RgbColor, ZoneSampler};
-use config::{Config, ConfigError};
+use config::{apply_light_mapping, Config, ConfigError};
 use hue::{
     reconnect::HueReconnect, sync_entertainment_areas, HueDtlsClient, HueStreamPacketBuilder,
 };
@@ -546,9 +546,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
     hue_status.blocked = hue_active;
     hue_status.needs_refresh = hue_active;
 
-    for zone in &mut config.zones {
-        zone.set_depth_influence(config.depth_influence);
-    }
+    let mapping = config.light_mapping();
+    apply_light_mapping(&mut config.zones, mapping);
     let mut hue_sampler = if hue_active {
         Some(ZoneSampler::new(
             config.zones.clone(),
@@ -673,6 +672,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         peak_weight: config.peak_weight,
         spatial_blend: config.spatial_blend,
         depth_influence: config.depth_influence,
+        hue_mapping: config.hue_mapping,
+        edge_width: config.edge_width,
         gamma: config.gamma,
         noise_gate_threshold: config.noise_gate_threshold,
         smoothing_factor: config.smoothing_factor,
@@ -1084,9 +1085,10 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             current_hue_brightness = live_st.brightness_multiplier * live_st.hue_output_brightness;
             current_use_xy = live_st.use_xy_gamut;
             config.depth_influence = live_st.depth_influence;
-            for zone in &mut config.zones {
-                zone.set_depth_influence(live_st.depth_influence);
-            }
+            config.hue_mapping = live_st.hue_mapping;
+            config.edge_width = live_st.edge_width;
+            let mapping = config.light_mapping();
+            apply_light_mapping(&mut config.zones, mapping);
             *shared_state.hue_zones.write().unwrap() = config.zones.clone();
             if hue_sync_enabled != live_st.hue_sync_enabled {
                 if let Some(sampler) = &mut hue_sampler {
@@ -1153,7 +1155,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 s.set_saturation_boost(live_st.saturation_boost);
                 s.set_peak_weight(live_st.peak_weight);
                 s.set_spatial_blend(live_st.spatial_blend);
-                s.set_depth_influence(live_st.depth_influence);
+                s.set_light_mapping(mapping);
                 s.set_gamma(live_st.gamma);
                 s.set_noise_gate_threshold(live_st.noise_gate_threshold);
                 s.set_max_color_step(live_st.max_color_step);
@@ -1201,6 +1203,8 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 save_cfg.peak_weight = live_st.peak_weight;
                 save_cfg.spatial_blend = live_st.spatial_blend;
                 save_cfg.depth_influence = live_st.depth_influence;
+                save_cfg.hue_mapping = live_st.hue_mapping;
+                save_cfg.edge_width = live_st.edge_width;
                 save_cfg.gamma = live_st.gamma;
                 save_cfg.noise_gate_threshold = live_st.noise_gate_threshold;
                 save_cfg.smoothing_factor = live_st.smoothing_factor;
@@ -1265,9 +1269,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                     config.hue_bridge_certificate_sha256 = Some(area.certificate_sha256);
                     let live_st = shared_state.current_settings.read().unwrap().clone();
                     config.zones = area.zones;
-                    for zone in &mut config.zones {
-                        zone.set_depth_influence(live_st.depth_influence);
-                    }
+                    apply_light_mapping(&mut config.zones, live_st.light_mapping());
                     *shared_state.hue_zones.write().unwrap() = config.zones.clone();
                     hue_sampler = Some(ZoneSampler::new(
                         config.zones.clone(),

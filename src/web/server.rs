@@ -2,7 +2,10 @@ use super::diagnostics::{self, Diagnostics};
 use super::preview::{self, PreviewFrame, PreviewState};
 use crate::{
     color::RgbColor,
-    config::{Config, LightZone, NanoleafAlignment, NanoleafConfig, PresetTuning},
+    config::{
+        Config, HueMapping, LightMapping, LightZone, NanoleafAlignment, NanoleafConfig,
+        PresetTuning,
+    },
     hue, nanoleaf,
 };
 use axum::{
@@ -65,6 +68,12 @@ pub struct LiveSettings {
     #[serde(default = "crate::config::default_depth_influence")]
     #[schema(minimum = 0, maximum = 1, default = 0.5)]
     pub depth_influence: f32,
+    #[serde(default)]
+    pub hue_mapping: HueMapping,
+    /// Screen-edge sampling width as a fraction of the picture.
+    #[serde(default = "crate::config::default_edge_width")]
+    #[schema(minimum = 0.05, maximum = 0.25, default = 0.12)]
+    pub edge_width: f32,
     #[schema(minimum = 0.5, maximum = 2)]
     pub gamma: f32,
     #[schema(minimum = 0, maximum = 0.06)]
@@ -116,6 +125,14 @@ fn default_smoothing_factor() -> f32 {
 }
 
 impl LiveSettings {
+    pub fn light_mapping(&self) -> LightMapping {
+        LightMapping {
+            mode: self.hue_mapping,
+            edge_width: self.edge_width,
+            depth_influence: self.depth_influence,
+        }
+    }
+
     fn validate(&self) -> Result<(), ApiError> {
         let ranges = [
             (
@@ -140,6 +157,7 @@ impl LiveSettings {
             ("peak_weight", self.peak_weight, 0.0, 1.0),
             ("spatial_blend", self.spatial_blend, 0.0, 0.5),
             ("depth_influence", self.depth_influence, 0.0, 1.0),
+            ("edge_width", self.edge_width, 0.05, 0.25),
             ("gamma", self.gamma, 0.5, 2.0),
             ("noise_gate_threshold", self.noise_gate_threshold, 0.0, 0.06),
             ("smoothing_factor", self.smoothing_factor, 0.05, 1.0),
@@ -2014,6 +2032,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn edge_mapping_settings_are_optional_validated_and_named_for_the_api() {
+        let mut json = serde_json::to_value(settings()).unwrap();
+        json.as_object_mut().unwrap().remove("hue_mapping");
+        json.as_object_mut().unwrap().remove("edge_width");
+        let old: LiveSettings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!((old.hue_mapping, old.edge_width), (HueMapping::Room, 0.12));
+
+        json["hue_mapping"] = "screen-edge".into();
+        for (width, accepted) in [(0.05, true), (0.25, true), (0.04, false), (0.3, false)] {
+            json["edge_width"] = width.into();
+            let input: LiveSettings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(input.hue_mapping, HueMapping::ScreenEdge);
+            assert_eq!(input.validate().is_ok(), accepted, "{width}");
+        }
+    }
+
     fn settings() -> LiveSettings {
         LiveSettings {
             brightness_multiplier: 1.0,
@@ -2023,6 +2058,8 @@ mod tests {
             peak_weight: 0.35,
             spatial_blend: 0.0,
             depth_influence: crate::config::default_depth_influence(),
+            hue_mapping: HueMapping::default(),
+            edge_width: crate::config::default_edge_width(),
             gamma: 1.0,
             noise_gate_threshold: 0.02,
             smoothing_factor: 0.35,

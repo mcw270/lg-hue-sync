@@ -1,5 +1,7 @@
+use crate::color::edge::EdgeRegion;
 use crate::color::gamut::{rgb_to_xy_brightness, HueGamut, HueXYBrightness};
-use crate::config::LightZone;
+use crate::color::sampling::RegionSample;
+use crate::config::{apply_light_mapping, LightMapping, LightZone};
 use palette::{FromColor, Hsv, Mix, Srgb};
 
 use serde::{Deserialize, Serialize};
@@ -452,10 +454,8 @@ pub struct ZoneSampler {
 }
 
 impl ZoneSampler {
-    pub fn set_depth_influence(&mut self, influence: f32) {
-        for zone in &mut self.zones {
-            zone.set_depth_influence(influence);
-        }
+    pub fn set_light_mapping(&mut self, mapping: LightMapping) {
+        apply_light_mapping(&mut self.zones, mapping);
     }
 
     pub fn new(
@@ -750,7 +750,16 @@ impl ZoneSampler {
             let y_start = (mapped_y_min * height as f32).clamp(0.0, (height - 1) as f32) as u32;
             let y_end = (mapped_y_max * height as f32).clamp(0.0, height as f32) as u32;
 
-            let mut region = crate::color::sampling::RegionSample::default();
+            let mut region = RegionSample::default();
+            for edge in &zone.edge_regions {
+                self.sample_edge(edge, data, (width, height), is_bgra, &mut region);
+            }
+            // Edge strips replace the enclosing box rather than adding to it.
+            let y_end = if zone.edge_regions.is_empty() {
+                y_end
+            } else {
+                y_start
+            };
 
             let x_weights: Vec<f32> = if room {
                 (x_start..x_end)
@@ -829,6 +838,43 @@ impl ZoneSampler {
         (self.output_colors(output), is_scene_cut)
     }
 
+    fn sample_edge(
+        &self,
+        edge: &EdgeRegion,
+        data: &[u8],
+        (width, height): (u32, u32),
+        is_bgra: bool,
+        region: &mut RegionSample,
+    ) {
+        let rect = self.active_rect;
+        let x_range = (rect.x_max - rect.x_min).max(0.1);
+        let y_range = (rect.y_max - rect.y_min).max(0.1);
+        let pixels = |start: f32, range: f32, bounds: (f32, f32), size: u32| {
+            let pixel = |value: f32| ((start + value * range) * size as f32).round() as u32;
+            pixel(bounds.0).min(size - 1)..pixel(bounds.1).min(size)
+        };
+        let columns = pixels(rect.x_min, x_range, (edge.x_min, edge.x_max), width);
+        let rows = pixels(rect.y_min, y_range, (edge.y_min, edge.y_max), height);
+        for y in rows.step_by(2) {
+            let ny = ((y as f32 + 0.5) / height as f32 - rect.y_min) / y_range;
+            for x in columns.clone().step_by(2) {
+                let offset = (y as usize * width as usize + x as usize) * 4;
+                let Some(&[first, g, third]) = data.get(offset..offset + 3) else {
+                    continue;
+                };
+                let (r, b) = if is_bgra {
+                    (third, first)
+                } else {
+                    (first, third)
+                };
+                let pixel = RgbColor::new(r, g, b);
+                let nx = ((x as f32 + 0.5) / width as f32 - rect.x_min) / x_range;
+                let weight = self.processor.sample_weight(pixel.saturation()) * edge.weight(nx, ny);
+                region.add(pixel, weight);
+            }
+        }
+    }
+
     fn output_colors(&self, mut results: Vec<FloatColor>) -> Vec<(u8, RgbColor)> {
         self.processor.blend_spatial(&mut results, |i| {
             let z = &self.zones[i];
@@ -858,6 +904,14 @@ fn limit_color_step(current: FloatColor, target: FloatColor, max_step: f32) -> F
 
 #[cfg(test)]
 mod tests {
+    fn room_mapping(depth_influence: f32) -> LightMapping {
+        LightMapping {
+            mode: crate::config::HueMapping::Room,
+            edge_width: 0.12,
+            depth_influence,
+        }
+    }
+
     #[test]
     fn sparse_white_highlights_cannot_wake_a_black_room_region() {
         let mut sample = crate::color::sampling::RegionSample::default();
@@ -977,8 +1031,8 @@ mod tests {
         room.hue_segment_count = Some(1);
         let mut gradient = room.clone();
         gradient.hue_segment_count = Some(7);
-        room.set_depth_influence(0.5);
-        gradient.set_depth_influence(0.5);
+        apply_light_mapping(std::slice::from_mut(&mut room), room_mapping(0.5));
+        apply_light_mapping(std::slice::from_mut(&mut gradient), room_mapping(0.5));
         assert!(room.uses_room_sampling());
         assert!(!gradient.uses_room_sampling());
         assert!(
@@ -992,7 +1046,7 @@ mod tests {
         let mut corner = LightZone::from_3d_position(2, "Fixture", [-1.0, 0.0, 1.0]);
         corner.hue_device_id = Some("fixture-device".into());
         corner.hue_segment_count = Some(1);
-        corner.set_depth_influence(0.5);
+        apply_light_mapping(std::slice::from_mut(&mut corner), room_mapping(0.5));
         let mut uniform = corner.clone();
         uniform.hue_device_id = None;
         let mut gaussian = ZoneSampler::new(vec![corner], 1.0, false, false, 1.0, 0.0);
@@ -1058,9 +1112,9 @@ mod tests {
                 pixels[(y * 64 + x) * 4] = 255;
             }
         }
-        sampler.set_depth_influence(0.0);
+        sampler.set_light_mapping(room_mapping(0.0));
         let (off, _) = sampler.sample_frame(&pixels, 64, 64, false);
-        sampler.set_depth_influence(1.0);
+        sampler.set_light_mapping(room_mapping(1.0));
         sampler.last_sample = Some(Instant::now() - std::time::Duration::from_millis(34));
         let (strong, _) = sampler.sample_frame(&pixels, 64, 64, false);
         assert_eq!(off[0].1.r, 0);
@@ -1079,6 +1133,7 @@ mod tests {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.0,
             x_max: 1.0,
             y_min: 0.0,
@@ -1189,6 +1244,7 @@ mod tests {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.0,
             x_max: 1.0,
             y_min: 0.0,
@@ -1414,6 +1470,7 @@ mod tests {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.0,
             x_max: 1.0,
             y_min: 0.0,

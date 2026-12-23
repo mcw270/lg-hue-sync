@@ -1,3 +1,4 @@
+use crate::color::edge::{assign_edge_regions, EdgeRegion};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -71,6 +72,10 @@ pub struct LightZone {
     /// Hue service layout points in room coordinates, for preview orientation only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hue_positions: Vec<[f32; 3]>,
+    /// Strips actually sampled in screen-edge mapping; the bounds below then enclose them.
+    /// Empty means the bounds themselves are sampled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_regions: Vec<EdgeRegion>,
     /// Normalized coordinates: 0.0 to 1.0
     pub x_min: f32,
     pub x_max: f32,
@@ -92,6 +97,7 @@ impl LightZone {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.0,
             x_max: 0.0,
             y_min: 0.0,
@@ -101,11 +107,26 @@ impl LightZone {
         zone
     }
 
+    pub(crate) fn set_edge_regions(&mut self, regions: Vec<EdgeRegion>) {
+        let enclose = |value: fn(&EdgeRegion) -> f32, pick: fn(f32, f32) -> f32| {
+            regions.iter().map(value).reduce(pick)
+        };
+        if let (Some(x_min), Some(x_max), Some(y_min), Some(y_max)) = (
+            enclose(|region| region.x_min, f32::min),
+            enclose(|region| region.x_max, f32::max),
+            enclose(|region| region.y_min, f32::min),
+            enclose(|region| region.y_max, f32::max),
+        ) {
+            (self.x_min, self.x_max, self.y_min, self.y_max) = (x_min, x_max, y_min, y_max);
+            self.edge_regions = regions;
+        }
+    }
+
     pub(crate) fn uses_room_sampling(&self) -> bool {
         self.hue_device_id.is_some() && self.hue_segment_count == Some(1)
     }
 
-    pub fn set_depth_influence(&mut self, influence: f32) {
+    fn set_depth_influence(&mut self, influence: f32) {
         let Some(pos) = self.hue_channel_position else {
             return; // Legacy/manual rectangles have no recoverable room-depth coordinate.
         };
@@ -125,6 +146,39 @@ impl LightZone {
 
 pub fn default_depth_influence() -> f32 {
     0.5
+}
+
+pub fn default_edge_width() -> f32 {
+    0.12
+}
+
+/// Where TV-attached Hue gradient lights take their colour from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HueMapping {
+    /// Project each channel's room position into the picture.
+    #[default]
+    Room,
+    /// Sample the picture's edge nearest each channel.
+    ScreenEdge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightMapping {
+    pub mode: HueMapping,
+    pub edge_width: f32,
+    pub depth_influence: f32,
+}
+
+/// The only place Hue sampling geometry is derived; safe to repeat after any layout change.
+pub fn apply_light_mapping(zones: &mut [LightZone], mapping: LightMapping) {
+    for zone in zones.iter_mut() {
+        zone.edge_regions.clear();
+        zone.set_depth_influence(mapping.depth_influence);
+    }
+    if mapping.mode == HueMapping::ScreenEdge {
+        assign_edge_regions(zones, mapping.edge_width.clamp(0.05, 0.25));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +312,11 @@ pub struct Config {
     /// Hue sampling-footprint expansion; independent of colour presets and neighbour blending.
     #[serde(default = "default_depth_influence")]
     pub depth_influence: f32,
+    #[serde(default)]
+    pub hue_mapping: HueMapping,
+    /// Screen-edge sampling width as a fraction of the picture, 0.05 to 0.25.
+    #[serde(default = "default_edge_width")]
+    pub edge_width: f32,
     #[serde(default = "default_gamma")]
     pub gamma: f32,
     #[serde(default = "default_noise_gate")]
@@ -359,6 +418,7 @@ fn default_zones() -> Vec<LightZone> {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.0,
             x_max: 0.25,
             y_min: 0.1,
@@ -372,6 +432,7 @@ fn default_zones() -> Vec<LightZone> {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.2,
             x_max: 0.8,
             y_min: 0.0,
@@ -385,6 +446,7 @@ fn default_zones() -> Vec<LightZone> {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.75,
             x_max: 1.0,
             y_min: 0.1,
@@ -398,6 +460,7 @@ fn default_zones() -> Vec<LightZone> {
             hue_segment_index: None,
             hue_segment_count: None,
             hue_positions: Vec::new(),
+            edge_regions: Vec::new(),
             x_min: 0.2,
             x_max: 0.8,
             y_min: 0.7,
@@ -424,6 +487,14 @@ impl Config {
             .clone()
             .unwrap_or_default();
         self.zones = paired.area.map(|area| area.zones).unwrap_or_default();
+    }
+
+    pub fn light_mapping(&self) -> LightMapping {
+        LightMapping {
+            mode: self.hue_mapping,
+            edge_width: self.edge_width,
+            depth_influence: self.depth_influence,
+        }
     }
 
     pub fn hue_trust(&self) -> crate::hue::BridgeTrust<'_> {
@@ -478,6 +549,8 @@ impl Config {
             peak_weight: 0.15,
             spatial_blend: 0.15,
             depth_influence: default_depth_influence(),
+            hue_mapping: HueMapping::default(),
+            edge_width: default_edge_width(),
             gamma: default_gamma(),
             noise_gate_threshold: 0.02,
             smoothing_factor: 0.35,
@@ -890,6 +963,40 @@ mod tests {
         let saved = serde_json::to_value(config).unwrap();
         assert!(saved.get("hue_light_trims").is_none());
         assert!(saved["zones"][0].get("output_trim").is_none());
+    }
+
+    #[test]
+    fn light_mapping_defaults_to_room_for_existing_configs_and_survives_a_restart() {
+        let mut old = serde_json::to_value(Config::new_default("", "", "", "")).unwrap();
+        old.as_object_mut().unwrap().remove("hue_mapping");
+        old.as_object_mut().unwrap().remove("edge_width");
+        let mut config: Config = serde_json::from_value(old).unwrap();
+        assert_eq!(config.hue_mapping, HueMapping::Room);
+        assert_eq!(config.edge_width, 0.12);
+
+        let mut zone = LightZone::from_3d_position(3, "Backlight", [-0.4, 0.8, 0.0]);
+        zone.hue_device_id = Some("device".into());
+        zone.hue_segment_count = Some(7);
+        config.zones = vec![zone.clone()];
+        config.hue_mapping = HueMapping::ScreenEdge;
+        config.edge_width = 0.2;
+        let mut restarted: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        let mapping = restarted.light_mapping();
+        apply_light_mapping(&mut restarted.zones, mapping);
+        assert_eq!(
+            (restarted.zones[0].x_min, restarted.zones[0].x_max),
+            (0.0, 0.2)
+        );
+
+        // A refreshed layout arrives from the bridge without any edge geometry.
+        restarted.zones = vec![zone];
+        apply_light_mapping(&mut restarted.zones, mapping);
+        assert_eq!(
+            (restarted.zones[0].x_min, restarted.zones[0].x_max),
+            (0.0, 0.2)
+        );
+        assert_eq!(restarted.zones[0].channel_id, 3);
     }
 
     #[test]
