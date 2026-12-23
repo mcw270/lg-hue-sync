@@ -6,7 +6,7 @@ pub mod reconnect;
 pub mod stream;
 pub mod tls;
 
-use crate::color::edge::is_folded_strip;
+use crate::color::measured::is_folded_strip;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 use std::io::{Read, Write};
