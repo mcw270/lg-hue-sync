@@ -14,6 +14,7 @@ export interface LiveSettings {
   adaptive_response: number;
   dark_glow: number;
   ignore_text: boolean;
+  smooth_fades: boolean;
   smoothing_factor: number;
   rise_smoothing_factor: number;
   fall_smoothing_factor: number;
@@ -49,6 +50,7 @@ export const initialSettings: LiveSettings = {
   adaptive_response: 1,
   dark_glow: 0.06,
   ignore_text: true,
+  smooth_fades: false,
   smoothing_factor: 0.35,
   rise_smoothing_factor: 0.35,
   fall_smoothing_factor: 0.35,

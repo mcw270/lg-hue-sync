@@ -93,6 +93,10 @@ pub struct LiveSettings {
     /// Sample the picture behind subtitles and menu text; screen-edge mapping only.
     #[serde(default = "default_true")]
     pub ignore_text: bool,
+    /// Spread each Hue update over the time until the next one.
+    #[serde(default)]
+    #[schema(default = false)]
+    pub smooth_fades: bool,
     #[serde(default = "default_smoothing_factor")]
     #[schema(minimum = 0.05, maximum = 1, default = 0.35)]
     pub smoothing_factor: f32,
@@ -2089,6 +2093,7 @@ mod tests {
             adaptive_response: crate::config::default_adaptive_response(),
             dark_glow: crate::config::default_dark_glow(),
             ignore_text: true,
+            smooth_fades: false,
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,

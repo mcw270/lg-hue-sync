@@ -1,3 +1,4 @@
+use super::glide::Glide;
 use super::HueDtlsClient;
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, Condvar, Mutex};
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct State {
-    packet: Option<Vec<u8>>,
+    glide: Option<Glide>,
     error: Option<String>,
     stopped: bool,
 }
@@ -32,8 +33,8 @@ impl RepeatingHueStream {
                 let mut next = Instant::now();
                 loop {
                     let mut state = lock.lock().unwrap();
-                    while !state.stopped && (state.packet.is_none() || Instant::now() < next) {
-                        state = if state.packet.is_none() {
+                    while !state.stopped && (state.glide.is_none() || Instant::now() < next) {
+                        state = if state.glide.is_none() {
                             wake.wait(state).unwrap()
                         } else {
                             wake.wait_timeout(state, next.saturating_duration_since(Instant::now()))
@@ -44,7 +45,7 @@ impl RepeatingHueStream {
                     if state.stopped {
                         break;
                     }
-                    let packet = state.packet.clone().unwrap();
+                    let packet = state.glide.as_ref().unwrap().packet_at(Instant::now());
                     drop(state);
                     if let Err(error) = send(&packet) {
                         lock.lock().unwrap().error = Some(error.to_string());
@@ -59,13 +60,19 @@ impl RepeatingHueStream {
         })
     }
 
-    pub fn send(&mut self, packet: &[u8]) -> Result<()> {
+    /// Reaches `packet` over `glide`, or straight away when it is zero.
+    pub fn send(&mut self, packet: &[u8], glide: Duration) -> Result<()> {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap();
         if let Some(error) = &state.error {
             return Err(anyhow!("Hue transport failed: {error}"));
         }
-        state.packet = Some(packet.to_vec());
+        state.glide = Some(Glide::new(
+            state.glide.as_ref(),
+            packet,
+            Instant::now(),
+            glide,
+        ));
         wake.notify_one();
         Ok(())
     }
@@ -95,20 +102,20 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        output.send(&[1]).unwrap();
+        output.send(&[1], Duration::ZERO).unwrap();
         for _ in 0..2 {
             assert_eq!(received.recv_timeout(Duration::from_secs(1)).unwrap(), [1]);
         }
-        output.send(&[2]).unwrap();
+        output.send(&[2], Duration::ZERO).unwrap();
         while received.recv_timeout(Duration::from_secs(1)).unwrap() != [2] {}
         drop(output);
         while received.try_recv().is_ok() {}
         assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
         let mut failed =
             RepeatingHueStream::with_sender(|_| anyhow::bail!("simulated failure")).unwrap();
-        failed.send(&[1]).unwrap();
+        failed.send(&[1], Duration::ZERO).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
-        while failed.send(&[1]).is_ok() {
+        while failed.send(&[1], Duration::ZERO).is_ok() {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }

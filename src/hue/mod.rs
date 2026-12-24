@@ -1,6 +1,7 @@
 pub mod discovery;
 pub mod dtls;
 pub mod events;
+mod glide;
 pub mod output;
 pub mod reconnect;
 pub mod stream;

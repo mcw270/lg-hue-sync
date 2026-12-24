@@ -345,6 +345,9 @@ pub struct Config {
     /// Sample the picture behind subtitles and menu text; screen-edge mapping only.
     #[serde(default = "default_true")]
     pub ignore_text: bool,
+    /// Spread each Hue update over the time until the next one.
+    #[serde(default)]
+    pub smooth_fades: bool,
     #[serde(default = "default_smoothing_factor")]
     pub smoothing_factor: f32,
     #[serde(default = "default_smoothing_factor")]
@@ -581,6 +584,7 @@ impl Config {
             adaptive_response: default_adaptive_response(),
             dark_glow: default_dark_glow(),
             ignore_text: true,
+            smooth_fades: false,
             smoothing_factor: 0.35,
             rise_smoothing_factor: 0.35,
             fall_smoothing_factor: 0.35,

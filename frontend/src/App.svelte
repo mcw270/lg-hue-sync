@@ -353,6 +353,14 @@
           />
 
           <SettingToggle
+            title="Smooth fades"
+            description="Hue lights move between colours in smaller steps, at about the same speed."
+            checked={settings?.smooth_fades ?? false}
+            disabled={!settings || model.busy}
+            onchange={(checked) => model.patch({ smooth_fades: checked })}
+          />
+
+          <SettingToggle
             title="Letterbox compensation"
             description="Sample active video inside black bars."
             checked={settings?.letterbox_detection ?? false}

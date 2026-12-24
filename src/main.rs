@@ -706,6 +706,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         adaptive_response: config.adaptive_response,
         dark_glow: config.dark_glow,
         ignore_text: config.ignore_text,
+        smooth_fades: config.smooth_fades,
         smoothing_factor: config.smoothing_factor,
         rise_smoothing_factor: config.rise_smoothing_factor,
         fall_smoothing_factor: config.fall_smoothing_factor,
@@ -784,6 +785,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     let mut current_hue_brightness = config.brightness_multiplier * config.hue_output_brightness;
     let mut current_use_xy = config.use_xy_gamut;
+    let mut smooth_fades = config.smooth_fades;
     let mut auto_tv_power = config.auto_tv_power;
 
     let mut last_channels: Vec<(u8, (u16, u16, u16))> = Vec::new();
@@ -1133,6 +1135,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             current_hue_brightness = live_st.brightness_multiplier * live_st.hue_output_brightness;
             current_use_xy = live_st.use_xy_gamut;
+            smooth_fades = live_st.smooth_fades;
             config.depth_influence = live_st.depth_influence;
             config.hue_mapping = live_st.hue_mapping;
             config.edge_width = live_st.edge_width;
@@ -1267,6 +1270,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 save_cfg.adaptive_response = live_st.adaptive_response;
                 save_cfg.dark_glow = live_st.dark_glow;
                 save_cfg.ignore_text = live_st.ignore_text;
+                save_cfg.smooth_fades = live_st.smooth_fades;
                 save_cfg.smoothing_factor = live_st.smoothing_factor;
                 save_cfg.rise_smoothing_factor = live_st.rise_smoothing_factor;
                 save_cfg.fall_smoothing_factor = live_st.fall_smoothing_factor;
@@ -1623,7 +1627,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             } else {
                                 builder.build_rgb_packet(&last_channels)
                             };
-                            if dtls.send(&packet).is_ok() {
+                            if dtls.send(&packet, Duration::ZERO).is_ok() {
                                 emitted_light_update = true;
                             } else {
                                 hue_dtls = None;
@@ -1760,7 +1764,12 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                                     builder.build_rgb_packet(&channels)
                                 };
 
-                                if let Err(e) = dtls.send(&packet) {
+                                let glide = if smooth_fades && calibration.is_none() {
+                                    frame_interval
+                                } else {
+                                    Duration::ZERO
+                                };
+                                if let Err(e) = dtls.send(&packet, glide) {
                                     shared_state.hue_connected.store(false, Ordering::Relaxed);
                                     error!("Failed to send DTLS HueStream packet: {}", e);
                                     hue_dtls = None;
