@@ -421,12 +421,13 @@ impl ColorProcessor {
         } else {
             response::urgency(current, target, self.adaptive_response)
         };
+        let paced = elapsed.mul_f32(near_black::calm(current, target, self.dark_glow));
         let alpha = if is_scene_cut {
             1.0
         } else if target.luminance() < current.luminance() {
-            elapsed_alpha(response::alpha(self.fall, urgency), elapsed)
+            elapsed_alpha(response::alpha(self.fall, urgency), paced)
         } else {
-            elapsed_alpha(response::alpha(self.rise, urgency), elapsed)
+            elapsed_alpha(response::alpha(self.rise, urgency), paced)
         };
         let max_step = self.max_color_step as f32
             * response::step_scale(urgency)

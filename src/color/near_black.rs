@@ -27,6 +27,13 @@ const GLOW_REACH: f32 = 3.0;
 const NEARBY: f32 = 0.02;
 /// Extra lift for a fully saturated glow, which uses fewer emitters than white.
 const SATURATED_LIFT: f32 = 0.5;
+/// Brightness over which a colour becomes strong enough to tint the glow. Scaling a nearly
+/// black colour up to the glow also scales up its capture error.
+const TINTED_LIGHT: (f32, f32) = (6.0, 18.0);
+/// Share of the normal response speed used while a light stays within the glow.
+const CALM_RESPONSE: f32 = 0.2;
+/// Multiples of the glow level over which the response returns to normal.
+const CALM_REACH: (f32, f32) = (1.5, 3.0);
 const WHITE: FloatColor = FloatColor {
     r: 1.0,
     g: 1.0,
@@ -83,7 +90,7 @@ impl Surroundings {
             peak = peak.max(brightest(highlight));
         }
         Self {
-            tint: WHITE.lerp(full_brightness(nearby), smoothstep(LIT_PICTURE, evidence)),
+            tint: WHITE.lerp(full_brightness(nearby), smoothstep(TINTED_LIGHT, evidence)),
             light: smoothstep(LIT_PICTURE, peak),
         }
     }
@@ -118,13 +125,25 @@ pub(crate) fn keep_glow(
         return color;
     }
     let own_colour = trust(highlight);
-    let own_tint = full_brightness(highlight);
+    let own_tint = WHITE.lerp(
+        full_brightness(highlight),
+        smoothstep(TINTED_LIGHT, brightest(highlight)),
+    );
     let tint = surroundings.tint.lerp(own_tint, own_colour);
     let level = glow * 255.0 * (1.0 + SATURATED_LIFT * spread(tint));
     // Fade the lift out slowly: a fixed floor would show every dark area as equally bright.
     let missing = (1.0 - brightest(color) / (level * GLOW_REACH)).max(0.0);
     let lift = tint.scale(level * missing);
     FloatColor::new(color.r + lift.r, color.g + lift.g, color.b + lift.b)
+}
+
+/// Slows the response between two dark colours, where noise would otherwise make lights waver.
+pub(crate) fn calm(current: FloatColor, target: FloatColor, glow: f32) -> f32 {
+    if glow <= 0.0 {
+        return 1.0;
+    }
+    let level = brightest(current).max(brightest(target)) / (glow * 255.0);
+    CALM_RESPONSE + (1.0 - CALM_RESPONSE) * smoothstep(CALM_REACH, level)
 }
 
 /// 1 where green leads, as the capture error makes it; 0 for colours it cannot produce.
@@ -148,7 +167,7 @@ fn smoothstep((low, high): (f32, f32), value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use crate::capture::vtcapture::convert_nv12_to_rgba;
-    use crate::color::zones::RgbColor;
+    use crate::color::zones::{ColorProcessor, FloatColor, RgbColor, REFERENCE_FRAME};
     use crate::color::ZoneSampler;
     use crate::config::LightZone;
 
@@ -285,6 +304,40 @@ mod tests {
         assert!(black.r > black.b + 4, "{black:?}");
         let neutral = beside(&solid(16, 18, 14), [60, 60, 60])[0];
         assert!(neutral.r.abs_diff(neutral.b) <= 1, "{neutral:?}");
+    }
+
+    #[test]
+    fn a_nearly_black_picture_glows_without_inventing_colour() {
+        let mut sampler = sampler(1.0, 0.02);
+        sampler.set_dark_glow(0.06);
+        // Off by a few levels, as captured black is, in directions other than green.
+        for (r, g, b) in [(6, 2, 4), (2, 3, 6), (6, 4, 1)] {
+            let color = light(&mut sampler, &solid(r, g, b));
+            let (high, low) = (
+                color.r.max(color.g).max(color.b),
+                color.r.min(color.g).min(color.b),
+            );
+            assert!(high - low <= high / 3, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn colour_shifts_within_the_glow_are_gradual_but_a_brighter_picture_is_not_delayed() {
+        let frame = |from: FloatColor, to: FloatColor| {
+            let mut processor = ColorProcessor::new(0.08, false, 1.0, 0.0);
+            processor.set_peak_weight(0.0);
+            processor.set_max_color_step(255);
+            processor.set_dark_glow(0.06);
+            let next = processor.process(to, to, 1.0, from, false, REFERENCE_FRAME);
+            (next.r - from.r).abs()
+        };
+        let (blue, red) = (
+            FloatColor::new(2.0, 4.0, 10.0),
+            FloatColor::new(10.0, 4.0, 2.0),
+        );
+        assert!(frame(blue, red) <= 0.4, "{}", frame(blue, red));
+        let bright = FloatColor::new(120.0, 120.0, 120.0);
+        assert!(frame(blue, bright) >= 7.9, "{}", frame(blue, bright));
     }
 
     #[test]
