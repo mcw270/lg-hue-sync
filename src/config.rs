@@ -293,6 +293,9 @@ pub struct Config {
     /// V2 entertainment configuration UUID embedded in HueStream packets.
     #[serde(default)]
     pub entertainment_configuration_id: Option<String>,
+    /// Other lights on the bridge that take this look while a player is paused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pause_lights: Vec<crate::hue::pause_lights::PauseLight>,
     #[serde(default)]
     pub nanoleaf: Option<NanoleafConfig>,
     /// Runtime preference: stop sending Nanoleaf UDP frames when off.
@@ -552,6 +555,7 @@ impl Config {
             active_preset: Some("neutral".into()),
             preset_overrides: BTreeMap::new(),
             bonjour_enabled: false,
+            pause_lights: Vec::new(),
             mqtt: None,
             auto_tv_power: true,
             hue_enabled: true,

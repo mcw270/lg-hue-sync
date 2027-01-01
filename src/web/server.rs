@@ -6,7 +6,9 @@ use crate::{
         Config, HueMapping, LightMapping, LightZone, NanoleafAlignment, NanoleafConfig,
         PresetTuning,
     },
-    hue, nanoleaf,
+    hue,
+    hue::pause_lights::{self, SavedLight},
+    nanoleaf,
 };
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -402,6 +404,10 @@ pub struct SharedState {
     display_control: Mutex<()>,
     display_observed_at: std::sync::Mutex<Option<std::time::Instant>>,
     pub display_off: AtomicBool,
+    /// A player reported a pause, so the room's own scene shows until it plays again.
+    pub playback_paused: AtomicBool,
+    /// What the pause lights looked like before the pause.
+    lights_before_pause: Mutex<Option<Vec<SavedLight>>>,
     active_preset: RwLock<Option<String>>,
     saved_presets: RwLock<BTreeMap<String, PresetTuning>>,
     pub preview: PreviewState,
@@ -451,6 +457,8 @@ impl SharedState {
             display_control: Mutex::new(()),
             display_observed_at: std::sync::Mutex::new(None),
             display_off: AtomicBool::new(false),
+            playback_paused: AtomicBool::new(false),
+            lights_before_pause: Mutex::new(None),
             active_preset: RwLock::new(None),
             saved_presets: RwLock::new(BTreeMap::new()),
             preview: PreviewState::default(),
@@ -634,6 +642,44 @@ impl SharedState {
         self.publish_status();
     }
 
+    /// Whether the lights are left to their own scene for now, without counting as a manual stop.
+    pub fn lights_released(&self) -> bool {
+        self.display_off.load(Ordering::Relaxed) || self.playback_paused.load(Ordering::Relaxed)
+    }
+
+    /// The player left the screen and can't report that it plays again, so the room stays as it is.
+    pub fn forget_pause(&self) {
+        self.playback_paused.store(false, Ordering::Relaxed);
+        if let Ok(mut saved) = self.lights_before_pause.try_lock() {
+            *saved = None;
+        }
+    }
+
+    /// Repeated reports change nothing, so a retry can't save the pause look as the earlier one.
+    async fn switch_pause_lights(&self, is_paused: bool, config_path: PathBuf) {
+        let mut saved = self.lights_before_pause.lock().await;
+        if is_paused == saved.is_some() {
+            return;
+        }
+        let before = saved.take();
+        let switched = tokio::task::spawn_blocking(move || {
+            let config = Config::load(&config_path)?;
+            Ok::<_, crate::config::ConfigError>(match before {
+                Some(lights) => {
+                    pause_lights::restore(&config, &lights);
+                    None
+                }
+                None => Some(pause_lights::apply(&config)),
+            })
+        })
+        .await;
+        match switched {
+            Ok(Ok(lights)) => *saved = lights,
+            Ok(Err(error)) => error!("Pause lights unchanged: {error}"),
+            Err(error) => error!("Pause lights task failed: {error}"),
+        }
+    }
+
     pub fn set_requested_running(&self, requested: bool) {
         self.sync_status.write().unwrap().requested_running = requested;
         self.publish_status();
@@ -647,7 +693,10 @@ impl SharedState {
             .map_err(|_| ApiError::SetupFailed("sync controller is unavailable".to_string()))?;
         let mut status = self.sync_status.write().unwrap();
         match command {
-            ControlCommand::Start => status.requested_running = true,
+            ControlCommand::Start => {
+                status.requested_running = true;
+                self.playback_paused.store(false, Ordering::Relaxed);
+            }
             ControlCommand::Stop => status.requested_running = false,
             _ => {}
         }
@@ -892,6 +941,7 @@ fn build_router(state: AppState) -> anyhow::Result<Router> {
         .routes(routes!(sample_diagnostics))
         .routes(routes!(display_status))
         .routes(routes!(display_control))
+        .routes(routes!(playback_control))
         .routes(routes!(preview_frame))
         .routes(routes!(preview_events))
         .routes(routes!(stream_frame))
@@ -1483,6 +1533,35 @@ async fn display_control(
         state.shared.publish_status();
     }
     Ok(Json(DisplayState { enabled: actual }))
+}
+
+/// Report a player's pause or playback. Paused lets go of the lights; sync resumes by itself on
+/// playing, a manual start, standby or a change of source.
+#[utoipa::path(post, path = "/api/playback/{state}", tag = "LG Hue Sync",
+    params(("state" = String, Path, description = "paused or playing; both are retry-safe")),
+    responses((status = 200, body = StatusMessage), (status = 400, body = ErrorResponse)))]
+async fn playback_control(
+    State(state): State<AppState>,
+    Path(playback): Path<String>,
+) -> Result<Json<StatusMessage>, ApiError> {
+    let (is_paused, status) = match playback.as_str() {
+        "paused" => (true, "paused"),
+        "playing" => (false, "playing"),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "Playback state must be paused or playing".into(),
+            ))
+        }
+    };
+    state
+        .shared
+        .playback_paused
+        .store(is_paused, Ordering::Relaxed);
+    // Its own task: a player that hangs up early must not cut a light change in half.
+    let (shared, config_path) = (state.shared.clone(), state.config_path.clone());
+    let _ =
+        tokio::spawn(async move { shared.switch_pause_lights(is_paused, config_path).await }).await;
+    Ok(Json(StatusMessage { status }))
 }
 
 /// Queue capture and output start.
@@ -2111,6 +2190,40 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_paused_player_releases_the_lights_until_playing_or_a_manual_start() {
+        use tower::ServiceExt;
+        let (sender, _commands) = mpsc::channel(8);
+        let shared = Arc::new(SharedState::new(
+            settings(),
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            sender,
+        ));
+        let app = build_router(AppState {
+            shared: shared.clone(),
+            config_path: PathBuf::new(),
+            bonjour: Arc::new(Mutex::new(watch::channel(false).0)),
+        })
+        .unwrap();
+        for (path, expected, released) in [
+            ("/api/playback/paused", StatusCode::OK, true),
+            ("/api/playback/other", StatusCode::BAD_REQUEST, true),
+            ("/api/playback/playing", StatusCode::OK, false),
+            ("/api/playback/paused", StatusCode::OK, true),
+            ("/api/start", StatusCode::OK, false),
+        ] {
+            let request = axum::http::Request::post(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+            assert_eq!(shared.lights_released(), released, "{path}");
+        }
+    }
+
     fn test_router() -> (Router, mpsc::Receiver<ControlCommand>) {
         let (sender, receiver) = mpsc::channel(8);
         let shared = Arc::new(SharedState::new(
@@ -2647,13 +2760,14 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(document["info"]["version"], env!("CARGO_PKG_VERSION"));
         let paths = document["paths"].as_object().unwrap();
-        assert_eq!(paths.len(), 27);
+        assert_eq!(paths.len(), 28);
         for (path, method) in [
             ("/api/status", "get"),
             ("/api/status/events", "get"),
             ("/api/diagnostics/sample", "post"),
             ("/api/display", "get"),
             ("/api/display/{action}", "post"),
+            ("/api/playback/{state}", "post"),
             ("/api/preview/frame", "get"),
             ("/api/preview/events", "get"),
             ("/api/stream/frame", "get"),

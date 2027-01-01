@@ -820,7 +820,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
     'sync_loop: while running.load(Ordering::SeqCst) {
         pending_commands.receive(&mut command_rx);
         source_policy.manual_request(pending_commands.manual_running.take());
-        source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+        source_policy.observe_display(shared_state.lights_released());
         let loop_start = tokio::time::Instant::now();
         let mut emitted_light_update = false;
 
@@ -829,7 +829,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         let observation = update_tv_observation(&mut tv_events, &shared_state);
         signal_hold.observe(observation.video.as_deref(), std::time::Instant::now());
         source_policy.observe(observation.source.compatible());
-        source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+        source_policy.observe_display(shared_state.lights_released());
         if auto_tv_power {
             if let Some(active) = observation.power.active {
                 let changed = observed_tv_power
@@ -933,7 +933,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 .store(false, Ordering::Relaxed);
             if source_policy.source_paused()
                 && source_policy.blocked()
-                && !shared_state.display_off.load(Ordering::Relaxed)
+                && !shared_state.lights_released()
             {
                 shared_state.set_sync_state(SyncState::UnsupportedSource, Some("Built-in apps and Home are not supported by this capture backend; select HDMI to resume.".into()));
             } else if !capture_faulted {
@@ -947,14 +947,14 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+                source_policy.observe_display(shared_state.lights_released());
                 watchdog.tick();
                 let observation = update_tv_observation(&mut tv_events, &shared_state);
                 source_policy.observe(observation.source.compatible());
-                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+                source_policy.observe_display(shared_state.lights_released());
                 if source_policy.source_paused()
                     && source_policy.blocked()
-                    && !shared_state.display_off.load(Ordering::Relaxed)
+                    && !shared_state.lights_released()
                 {
                     shared_state.set_sync_state(SyncState::UnsupportedSource, Some("Built-in apps and Home are not supported by this capture backend; select HDMI to resume.".into()));
                 } else if source_policy.manually_stopped() && !capture_faulted {
@@ -1032,7 +1032,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 // A Stop received during an awaited observation must beat auto-resume.
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+                source_policy.observe_display(shared_state.lights_released());
                 if pending_commands.reconfigure {
                     break;
                 }
@@ -1500,7 +1500,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             pending_commands.receive(&mut command_rx);
             source_policy.manual_request(pending_commands.manual_running.take());
-            source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+            source_policy.observe_display(shared_state.lights_released());
             let latest = update_tv_observation(&mut tv_events, &shared_state);
             source_policy.observe(latest.source.compatible());
             let power_inactive = auto_tv_power && latest.power.active == Some(false);
@@ -1510,7 +1510,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             pending_commands.receive(&mut command_rx);
             source_policy.manual_request(pending_commands.manual_running.take());
-            source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+            source_policy.observe_display(shared_state.lights_released());
             if pending_commands.capture_restart_cancelled()
                 || power_inactive
                 || source_policy.blocked()
@@ -1923,7 +1923,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 watchdog.tick();
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+                source_policy.observe_display(shared_state.lights_released());
                 let latest = update_tv_observation(&mut tv_events, &shared_state);
                 source_policy.observe(latest.source.compatible());
                 let power_inactive = auto_tv_power && latest.power.active == Some(false);
@@ -1933,7 +1933,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
+                source_policy.observe_display(shared_state.lights_released());
                 if pending_commands.capture_restart_cancelled()
                     || power_inactive
                     || source_policy.blocked()
@@ -2031,6 +2031,9 @@ fn update_tv_observation(
 ) -> tv_events::Snapshot {
     let snapshot = events.snapshot();
     shared.set_tv_power_state(snapshot.power.active);
+    if snapshot.power.active == Some(false) || snapshot.source.compatible() == Some(false) {
+        shared.forget_pause();
+    }
     if let (Some(enabled), Some(received_at)) =
         (snapshot.power.display_enabled, snapshot.power_received_at)
     {

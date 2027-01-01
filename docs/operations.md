@@ -567,6 +567,20 @@ Display on resumes an automatic pause; a manual Stop remains stopped.
 TV audio is not muted or rerouted. The display preference is not saved to QSync
 configuration. The existing API is LAN-only and unauthenticated.
 
+A player can report its pauses, so the lights return to the room's scene while it is paused:
+
+- `POST http://<tv-ip>:8088/api/playback/paused`
+- `POST http://<tv-ip>:8088/api/playback/playing`
+
+Sync also resumes on a manual start, and the pause is forgotten in standby or on another source.
+
+Other lights on the same bridge can take a set look while paused and return to their own afterwards.
+List them in `config.json`, with brightness in percent and the colour temperature in mirek:
+
+```json
+"pause_lights": [{ "id": "<light uuid>", "brightness": 100, "mirek": 416 }]
+```
+
 ## Coarse tuning controls
 
 Save and Reset share the always-visible Advanced tuning heading.

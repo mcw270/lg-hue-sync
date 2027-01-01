@@ -3,6 +3,7 @@ pub mod dtls;
 pub mod events;
 mod glide;
 pub mod output;
+pub mod pause_lights;
 pub mod reconnect;
 pub mod stream;
 pub mod tls;
