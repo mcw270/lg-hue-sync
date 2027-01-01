@@ -790,6 +790,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     let mut last_channels: Vec<(u8, (u16, u16, u16))> = Vec::new();
     let mut last_channels_use_xy = current_use_xy;
+    let mut pause_fade = hue::pause_lights::PauseFade::default();
     let mut last_nanoleaf_colors: Vec<RgbColor> = Vec::new();
     let mut last_heartbeat = tokio::time::Instant::now();
     let mut last_nanoleaf_heartbeat = tokio::time::Instant::now();
@@ -820,7 +821,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
     'sync_loop: while running.load(Ordering::SeqCst) {
         pending_commands.receive(&mut command_rx);
         source_policy.manual_request(pending_commands.manual_running.take());
-        source_policy.observe_display(shared_state.lights_released());
+        source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
         let loop_start = tokio::time::Instant::now();
         let mut emitted_light_update = false;
 
@@ -829,7 +830,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
         let observation = update_tv_observation(&mut tv_events, &shared_state);
         signal_hold.observe(observation.video.as_deref(), std::time::Instant::now());
         source_policy.observe(observation.source.compatible());
-        source_policy.observe_display(shared_state.lights_released());
+        source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
         if auto_tv_power {
             if let Some(active) = observation.power.active {
                 let changed = observed_tv_power
@@ -933,7 +934,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 .store(false, Ordering::Relaxed);
             if source_policy.source_paused()
                 && source_policy.blocked()
-                && !shared_state.lights_released()
+                && !shared_state.display_off.load(Ordering::Relaxed)
             {
                 shared_state.set_sync_state(SyncState::UnsupportedSource, Some("Built-in apps and Home are not supported by this capture backend; select HDMI to resume.".into()));
             } else if !capture_faulted {
@@ -947,14 +948,14 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.lights_released());
+                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
                 watchdog.tick();
                 let observation = update_tv_observation(&mut tv_events, &shared_state);
                 source_policy.observe(observation.source.compatible());
-                source_policy.observe_display(shared_state.lights_released());
+                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
                 if source_policy.source_paused()
                     && source_policy.blocked()
-                    && !shared_state.lights_released()
+                    && !shared_state.display_off.load(Ordering::Relaxed)
                 {
                     shared_state.set_sync_state(SyncState::UnsupportedSource, Some("Built-in apps and Home are not supported by this capture backend; select HDMI to resume.".into()));
                 } else if source_policy.manually_stopped() && !capture_faulted {
@@ -1032,7 +1033,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 // A Stop received during an awaited observation must beat auto-resume.
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.lights_released());
+                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
                 if pending_commands.reconfigure {
                     break;
                 }
@@ -1500,7 +1501,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             pending_commands.receive(&mut command_rx);
             source_policy.manual_request(pending_commands.manual_running.take());
-            source_policy.observe_display(shared_state.lights_released());
+            source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
             let latest = update_tv_observation(&mut tv_events, &shared_state);
             source_policy.observe(latest.source.compatible());
             let power_inactive = auto_tv_power && latest.power.active == Some(false);
@@ -1510,7 +1511,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
             }
             pending_commands.receive(&mut command_rx);
             source_policy.manual_request(pending_commands.manual_running.take());
-            source_policy.observe_display(shared_state.lights_released());
+            source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
             if pending_commands.capture_restart_cancelled()
                 || power_inactive
                 || source_policy.blocked()
@@ -1701,6 +1702,17 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             let calibration = calibration_pattern(&shared_state);
                             let calibration_colors = calibration
                                 .map(|pattern| calibration_zone_colors(pattern, &config.zones));
+                            let now = std::time::Instant::now();
+                            let paused_looks = shared_state.paused_looks.read().unwrap().clone();
+                            if pause_fade.update(paused_looks, now) && !last_channels_use_xy {
+                                // The fade needs the picture's last colours in its own colour space.
+                                let packet =
+                                    builder.build_xy_packet(&channels_to_xy(&last_channels));
+                                if let Err(error) = dtls.send(&packet, Duration::ZERO) {
+                                    warn!("Pause fade could not start: {error}");
+                                }
+                            }
+                            let use_xy = current_use_xy || pause_fade.uses_xy(now);
                             let channels: Vec<(u8, (u16, u16, u16))> = match &calibration_colors {
                                 Some(colors) => colors
                                     .iter()
@@ -1711,7 +1723,14 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                                     .iter()
                                     .map(|(channel_id, color)| {
                                         let scaled = color.scale(current_hue_brightness);
-                                        let encoded = if current_use_xy {
+                                        let device = config
+                                            .zones
+                                            .iter()
+                                            .find(|zone| zone.channel_id == *channel_id)
+                                            .and_then(|zone| zone.hue_device_id.as_deref());
+                                        let encoded = if let Some(look) = pause_fade.look(device) {
+                                            look
+                                        } else if use_xy {
                                             scaled.to_xy_u16(color::HueGamut::GamutC)
                                         } else {
                                             scaled.to_u16()
@@ -1758,13 +1777,16 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                             };
 
                             if should_send {
-                                let packet = if calibration.is_none() && current_use_xy {
+                                let packet = if calibration.is_none() && use_xy {
                                     builder.build_xy_packet(&channels)
                                 } else {
                                     builder.build_rgb_packet(&channels)
                                 };
 
-                                let glide = if smooth_fades && calibration.is_none() {
+                                let fade = pause_fade.remaining(now);
+                                let glide = if !fade.is_zero() && calibration.is_none() {
+                                    fade
+                                } else if smooth_fades && calibration.is_none() {
                                     frame_interval
                                 } else {
                                     Duration::ZERO
@@ -1777,7 +1799,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                                     hue_retry.success();
                                     shared_state.hue_connected.store(true, Ordering::Relaxed);
                                     emitted_light_update = true;
-                                    last_channels_use_xy = calibration.is_none() && current_use_xy;
+                                    last_channels_use_xy = calibration.is_none() && use_xy;
                                     last_channels = channels;
                                 }
                             }
@@ -1923,7 +1945,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 watchdog.tick();
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.lights_released());
+                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
                 let latest = update_tv_observation(&mut tv_events, &shared_state);
                 source_policy.observe(latest.source.compatible());
                 let power_inactive = auto_tv_power && latest.power.active == Some(false);
@@ -1933,7 +1955,7 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
                 pending_commands.receive(&mut command_rx);
                 source_policy.manual_request(pending_commands.manual_running.take());
-                source_policy.observe_display(shared_state.lights_released());
+                source_policy.observe_display(shared_state.display_off.load(Ordering::Relaxed));
                 if pending_commands.capture_restart_cancelled()
                     || power_inactive
                     || source_policy.blocked()
@@ -2023,6 +2045,17 @@ async fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     info!("lg-hue-sync terminated cleanly.");
     Ok(())
+}
+
+fn channels_to_xy(channels: &[(u8, (u16, u16, u16))]) -> Vec<(u8, (u16, u16, u16))> {
+    let level = |value: u16| f32::from(value) / 257.0;
+    channels
+        .iter()
+        .map(|(id, (r, g, b))| {
+            let color = color::zones::FloatColor::new(level(*r), level(*g), level(*b));
+            (*id, color.to_xy_u16(color::HueGamut::GamutC))
+        })
+        .collect()
 }
 
 fn update_tv_observation(

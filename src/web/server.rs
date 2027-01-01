@@ -7,7 +7,7 @@ use crate::{
         PresetTuning,
     },
     hue,
-    hue::pause_lights::{self, SavedLight},
+    hue::pause_lights::{self, SavedLight, SyncedLooks},
     nanoleaf,
 };
 use axum::{
@@ -404,8 +404,8 @@ pub struct SharedState {
     display_control: Mutex<()>,
     display_observed_at: std::sync::Mutex<Option<std::time::Instant>>,
     pub display_off: AtomicBool,
-    /// A player reported a pause, so the room's own scene shows until it plays again.
-    pub playback_paused: AtomicBool,
+    /// The synced lights' own looks, shown while a player is paused. None while playing.
+    pub paused_looks: RwLock<Option<Arc<SyncedLooks>>>,
     /// What the pause lights looked like before the pause.
     lights_before_pause: Mutex<Option<Vec<SavedLight>>>,
     active_preset: RwLock<Option<String>>,
@@ -457,7 +457,7 @@ impl SharedState {
             display_control: Mutex::new(()),
             display_observed_at: std::sync::Mutex::new(None),
             display_off: AtomicBool::new(false),
-            playback_paused: AtomicBool::new(false),
+            paused_looks: RwLock::new(None),
             lights_before_pause: Mutex::new(None),
             active_preset: RwLock::new(None),
             saved_presets: RwLock::new(BTreeMap::new()),
@@ -642,26 +642,25 @@ impl SharedState {
         self.publish_status();
     }
 
-    /// Whether the lights are left to their own scene for now, without counting as a manual stop.
-    pub fn lights_released(&self) -> bool {
-        self.display_off.load(Ordering::Relaxed) || self.playback_paused.load(Ordering::Relaxed)
-    }
-
     /// The player left the screen and can't report that it plays again, so the room stays as it is.
     pub fn forget_pause(&self) {
-        self.playback_paused.store(false, Ordering::Relaxed);
+        *self.paused_looks.write().unwrap() = None;
         if let Ok(mut saved) = self.lights_before_pause.try_lock() {
             *saved = None;
         }
     }
 
     /// Repeated reports change nothing, so a retry can't save the pause look as the earlier one.
-    async fn switch_pause_lights(&self, is_paused: bool, config_path: PathBuf) {
+    async fn switch_pause_lights(self: Arc<Self>, is_paused: bool, config_path: PathBuf) {
         let mut saved = self.lights_before_pause.lock().await;
         if is_paused == saved.is_some() {
             return;
         }
         let before = saved.take();
+        if !is_paused {
+            *self.paused_looks.write().unwrap() = None;
+        }
+        let shared = self.clone();
         let switched = tokio::task::spawn_blocking(move || {
             let config = Config::load(&config_path)?;
             Ok::<_, crate::config::ConfigError>(match before {
@@ -669,7 +668,9 @@ impl SharedState {
                     pause_lights::restore(&config, &lights);
                     None
                 }
-                None => Some(pause_lights::apply(&config)),
+                None => Some(pause_lights::apply(&config, |looks| {
+                    *shared.paused_looks.write().unwrap() = Some(Arc::new(looks));
+                })),
             })
         })
         .await;
@@ -695,7 +696,7 @@ impl SharedState {
         match command {
             ControlCommand::Start => {
                 status.requested_running = true;
-                self.playback_paused.store(false, Ordering::Relaxed);
+                *self.paused_looks.write().unwrap() = None;
             }
             ControlCommand::Stop => status.requested_running = false,
             _ => {}
@@ -1535,7 +1536,7 @@ async fn display_control(
     Ok(Json(DisplayState { enabled: actual }))
 }
 
-/// Report a player's pause or playback. Paused lets go of the lights; sync resumes by itself on
+/// Report a player's pause or playback. Paused shows the lights' own look; sync resumes on
 /// playing, a manual start, standby or a change of source.
 #[utoipa::path(post, path = "/api/playback/{state}", tag = "LG Hue Sync",
     params(("state" = String, Path, description = "paused or playing; both are retry-safe")),
@@ -1553,10 +1554,6 @@ async fn playback_control(
             ))
         }
     };
-    state
-        .shared
-        .playback_paused
-        .store(is_paused, Ordering::Relaxed);
     // Its own task: a player that hangs up early must not cut a light change in half.
     let (shared, config_path) = (state.shared.clone(), state.config_path.clone());
     let _ =
@@ -2191,7 +2188,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_paused_player_releases_the_lights_until_playing_or_a_manual_start() {
+    async fn playing_or_a_manual_start_ends_the_paused_look() {
         use tower::ServiceExt;
         let (sender, _commands) = mpsc::channel(8);
         let shared = Arc::new(SharedState::new(
@@ -2208,19 +2205,23 @@ mod tests {
             bonjour: Arc::new(Mutex::new(watch::channel(false).0)),
         })
         .unwrap();
-        for (path, expected, released) in [
-            ("/api/playback/paused", StatusCode::OK, true),
+        for (path, expected, is_paused) in [
             ("/api/playback/other", StatusCode::BAD_REQUEST, true),
             ("/api/playback/playing", StatusCode::OK, false),
-            ("/api/playback/paused", StatusCode::OK, true),
             ("/api/start", StatusCode::OK, false),
         ] {
+            *shared.paused_looks.write().unwrap() = Some(Arc::default());
+            *shared.lights_before_pause.lock().await = Some(Vec::new());
             let request = axum::http::Request::post(path)
                 .body(axum::body::Body::empty())
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), expected, "{path}");
-            assert_eq!(shared.lights_released(), released, "{path}");
+            assert_eq!(
+                shared.paused_looks.read().unwrap().is_some(),
+                is_paused,
+                "{path}"
+            );
         }
     }
 
